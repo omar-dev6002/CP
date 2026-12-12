@@ -23,6 +23,8 @@
 - **Precision**: Only `Q, S, R` are reals (1-3 digits, optional `.`, 1-3 decimals); parse as `int64` x1000. `N, L0, B, O, pin, pout, Cost` are exact `int64` integers (no x1000 scaling, avoiding overflow on `maxvals` up to `1e15`).
 
 ## Decisions
+- **Overnight autonomous run started**: `2026-12-13T02:13:21+05:30` (6.5h experiment cutoff: `2026-12-13T08:43:21+05:30`).
+- Assumptions: `maxvals` uses `N=30, 150, 500` (`O=50000, pin=pout=10000, L0=200000`, `slack=2.0`) for a uniform `9 x 3 x 6 = 162` grid in `data/suite/`, plus `27` `tightB{100,101,105}` instances (`seeds 0-1` train, `seed 2` val). Total: `99` train, `90` val. `bench.sh` and `bench_fast.sh` accept optional `[tag] [data_dir] [solver_cpp]` so experiments stay in `src/exp_*.cpp` without touching `src/solve.cpp`.
 - Parse `N, L0, B, O, pin, pout` as exact `int64`; parse `Q, S, R` as `int64` x1000.
 - Keep `src/solve.cpp` single-file C++17 with `fread` fast input and no file I/O; debug output gated behind `-DDEBUG`.
 - Official scorer pending; `my_scorer` verified on samples and updated for integer `L0, B, O, pin, pout`.
@@ -32,27 +34,20 @@
 
 ## Status
 - **Done**:
-  - Phase 0–3: scaffold, `my_scorer`, `gen.py`, `validate_input.py`, `brute.cpp`, `stress.sh`, `bench.sh`, `fail_385.in`, `TEST_DELTAS`, `TEST_FEAS`, archived `best_21.318533.cpp`, `best_22.379309.cpp`, `best_29.455971.cpp`.
-  - Phase 4a (timing safety):
-    - Diagnosed `hc-v3` overshoots (`tight_small` max `4712.34 ms`, `risk-heavy_small` max `4415.57 ms` in 10x probes) via phase timestamps + missing clock checks in `repair_cost_descent` inner loops, perturbation loop, and 512-iter HC cadence.
-    - Added global `Deadline` (`REPAIR_SOFT=1500 ms`, `REPAIR_HARD=3500 ms`, `SEARCH=4150 ms`, `SAFETY=4350 ms`), 64-iter HC check, 256-iter repair checks, and `best_valid_p` fallback.
-    - Timing audit (`20` instances x `5` = `100` runs): `100/100 VALID`, max internal `4150.25 ms`, max wall `4311.12 ms`, `max_over_4300 = 0.00 ms`.
-    - Noisy machine (`9` `n500` instances + `4` parallel heavy copies): `9/9 VALID`, max internal `4151.38 ms`, max wall `4216.15 ms`.
-    - `bench.sh` (`deadline-v4a`): **`20/20 VALID`**, `0` TLE, all runs `4150.01–4150.16 ms`, overall avg `31.735557`. Archived `src/best_31.735557.cpp`.
+  - Phase 0–4a & Stage 0: scaffold, `my_scorer`, `gen.py`, `validate_input.py`, `brute.cpp`, `stress.sh`, `bench.sh`, `bench_fast.sh`, `tighten.py`, `189` suite instances (`99` train, `90` val). Reference: `baseline-train` (`98/99`, `36.126933`), `baseline-val` (`90/90`, `38.035574`), `baseline-fast` (`98/99`, `35.872655`).
+  - Stage 1 (`src/exp_fast.cpp`): added DAG transitive closure (`anc[N][8]`, `desc[N][8]`), `O(1)` `zeroL`/`zeroR` + sparse-table RMQ window check, `prefMask` bitset DAG check, packed `SR` struct, `inv_b`. `TEST_DELTAS` (`3x1e6`) & `TEST_FEAS` (`3x1e6`) = `0` mismatches. `n500` ips rose from `5.99–6.55M` to `7.64–10.02M` iters/s (`PROFILE_HC` `loose_n500_s0`: `sample=12.94%`, `feas=46.94%`, `delta=13.50%`, `book=26.61%`). `bench_fast` on `train`: `99/99` valid, `36.078440`, `avg_ips=7.62M`.
 - **In progress**:
-  - Phase 4a complete; ready for Phase 4b (Simulated Annealing / ILS / non-adjacent swaps for score).
-- **Next**:
-  - Swap in `tools/local_scorer.cpp` when available.
-  - Phase 4b: Simulated Annealing / ILS + non-adjacent swaps using `Deadline` safety, plus ultra-tight `B = 1.00, 1.01, 1.05 * best_cost` families.
+  - Stage 2: Simulated Annealing (`src/exp_sa.cpp`).
 
 ## Experiments
-| Run | Description | Avg Score | Verdict |
-|---|---|---|---|
-| `placeholder-1toN` | Trivial `1..N` output (`1/18` valid) | `0.647106` | Phase 0 baseline |
-| `edf-v1` | Tightened windows + EDF + Smith's rule (`17/18` valid) | `21.318533` | Archived (`src/best_21.318533.cpp`) |
-| `edf-repair-v2` | Integer Cost `int64` + block-swap deltas + Cost repair (`19/19` valid; stress `481/482`) | `22.379309` | Archived (`src/best_22.379309.cpp`) |
-| `hc-v3` | Strong repair + `4.3 s` block-swap HC (`18/20` valid; stress `502/502` valid, avg ratio `0.997477`) | `29.455971` | Archived (`src/best_29.455971.cpp`) |
-| `deadline-v4a` | Global `Deadline` + `SAFETY=4350 ms` + 64-iter HC check (`20/20` valid, `0` TLE, 100/100 audit <= `4150.25 ms`) | `31.735557` | New best (`src/best_31.735557.cpp`) |
+| Name | Change | Train Avg | Val Avg | Valid | Notes |
+|---|---|---|---|---|---|
+| `placeholder-1toN` | Trivial `1..N` | `0.647106` (old18) | - | 1/18 | Phase 0 baseline |
+| `edf-v1` | Tightened windows + EDF + Smith's rule | `21.318533` (old18) | - | 17/18 | Archived `best_21.318533.cpp` |
+| `edf-repair-v2` | Int64 Cost + block deltas + repair | `22.379309` (old19) | - | 19/19 | Archived `best_22.379309.cpp` |
+| `hc-v3` | Strong repair + HC 4.3s | `29.455971` (old20) | - | 18/20 | Archived `best_29.455971.cpp` |
+| `deadline-v4a` | Global `Deadline` + `SAFETY=4350` | `36.126933` (`35.872655` fast) | `38.035574` | 98/99 tr, 90/90 val | Reference `solve.cpp` / `best_31.735557.cpp` |
+| `exp_fast` | `anc`/`desc` bitsets + RMQ windows + `SR` | `36.078440` (fast) | - | 99/99 tr (fast) | `7.64–10.02M` ips on `n500`, 0 delta/feas mismatches |
 
 ## Ideas backlog
 - Ultra-tight benchmark families: `B = 1.00`, `1.01`, `1.05` times the best cost found by the repair step, generated by a script that runs the cost-minimizer and rewrites `B` (the found order is a valid witness, so the instance stays feasible).

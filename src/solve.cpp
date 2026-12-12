@@ -22,10 +22,21 @@ struct Deadline {
     std::chrono::steady_clock::time_point t_start;
     static constexpr double REPAIR_SOFT_MS = 1500.0;
     static constexpr double REPAIR_HARD_MS = 3500.0;
-    static constexpr double SEARCH_MS = HC_DEADLINE_MS;
-    static constexpr double SAFETY_MS = 4350.0;
+    double search_ms = HC_DEADLINE_MS;
+    double safety_ms = 4350.0;
 
-    Deadline() : t_start(std::chrono::steady_clock::now()) {}
+    Deadline() : t_start(std::chrono::steady_clock::now()) {
+        const char* ts_env = std::getenv("TIME_SCALE");
+        if (ts_env && ts_env[0] != '\0') {
+            double ts = std::strtod(ts_env, nullptr);
+            if (ts > 0.0 && ts <= 20.0) {
+                search_ms = HC_DEADLINE_MS * ts;
+                if (ts > 1.0) {
+                    safety_ms = search_ms + 200.0;
+                }
+            }
+        }
+    }
 
     double elapsed_ms() const {
         return std::chrono::duration<double, std::milli>(
@@ -37,7 +48,7 @@ struct Deadline {
     }
 
     bool safety_hit() const {
-        return elapsed_ms() > SAFETY_MS;
+        return elapsed_ms() > safety_ms;
     }
 };
 
@@ -718,6 +729,56 @@ int main(int argc, char** argv) {
         }
     }
 
+#ifdef MINCOST_ONLY
+    if (n >= 2) {
+        inst.b_lim = -1;  // Always descend to minimum Cost.
+        std::vector<Move> all_moves;
+        if (n <= 60) {
+            for (int a = 0; a < n - 1; ++a) {
+                for (int b = a; b < n - 1; ++b) {
+                    for (int c = b + 1; c < n; ++c) {
+                        all_moves.push_back({a, b, c});
+                    }
+                }
+            }
+        }
+        State best_mc = st;
+        repair_cost_descent(st, rng, all_moves, dl, Deadline::REPAIR_SOFT_MS);
+        if (st.cost < best_mc.cost) best_mc = st;
+
+        while (!dl.past(Deadline::REPAIR_SOFT_MS) && !dl.safety_hit()) {
+            st = best_mc;
+            int pert_moves = 2 + static_cast<int>(rng.next_u32() % std::max(1, std::min(12, n)));
+            int applied = 0;
+            for (int tr = 0; tr < pert_moves * 8 && applied < pert_moves; ++tr) {
+                if (dl.past(Deadline::REPAIR_SOFT_MS) || dl.safety_hit()) break;
+                int a = static_cast<int>(rng.next_u32() % (n - 1));
+                int c = a + 1 + static_cast<int>(rng.next_u32() % (n - 1 - a));
+                int b = a + static_cast<int>(rng.next_u32() % (c - a));
+                if (st.can_swap_blocks(a, b, c)) {
+                    i64 dCost = st.delta_cost_swap_blocks(a, b, c);
+                    i64 dG = 0, dE = 0;
+                    st.delta_ge_swap_blocks(a, b, c, dG, dE);
+                    st.apply_swap_blocks(a, b, c, dCost, dG, dE);
+                    ++applied;
+                }
+            }
+            repair_cost_descent(st, rng, all_moves, dl, Deadline::REPAIR_SOFT_MS);
+            if (st.cost < best_mc.cost && State::validate_perm_from_scratch(inst, st.p)) {
+                best_mc = st;
+            }
+        }
+        st = std::move(best_mc);
+        st.recompute_all();
+    }
+    for (int k = 0; k < n; ++k) {
+        if (k > 0) std::cout << ' ';
+        std::cout << (st.p[k] + 1);
+    }
+    std::cout << '\n';
+    return 0;
+#endif
+
     // Budget repair: end by 1500 ms if Cost <= B, else continue until 3500 ms max.
     bool repair_needed = (st.cost > inst.b_lim);
     bool repaired = false;
@@ -793,10 +854,10 @@ int main(int argc, char** argv) {
     uint64_t mv_feas[3] = {0, 0, 0};
     uint64_t mv_acc[3] = {0, 0, 0};
 
-    if (st.cost <= inst.b_lim && n >= 2 && !dl.past(Deadline::SEARCH_MS) && !dl.safety_hit()) {
+    if (st.cost <= inst.b_lim && n >= 2 && !dl.past(dl.search_ms) && !dl.safety_hit()) {
         while (true) {
             if ((hc_iters & 63ULL) == 0) {
-                if (dl.past(Deadline::SEARCH_MS) || dl.safety_hit()) break;
+                if (dl.past(dl.search_ms) || dl.safety_hit()) break;
             }
             ++hc_iters;
 

@@ -27,9 +27,6 @@ def generate_instance(family: str, seed: int, n: int) -> Tuple[str, str]:
     if family not in FAMILIES:
         raise ValueError(f"Unknown family: {family}. Choose from {FAMILIES}")
 
-    if family == "maxvals":
-        n = 500
-
     rng = random.Random(seed)
 
     # 1. Hidden feasible permutation (0-indexed agents, 1-indexed positions).
@@ -179,13 +176,29 @@ def generate_instance(family: str, seed: int, n: int) -> Tuple[str, str]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate feasible icpc-routing instances.")
-    parser.add_argument("--family", choices=FAMILIES + ["suite"], required=True, help="Instance family or 'suite'.")
+    parser.add_argument("--family", choices=FAMILIES + ["suite", "grid"], required=True, help="Instance family, 'suite', or 'grid'.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed.")
-    parser.add_argument("--n", type=int, default=50, help="Number of agents (ignored for 'suite' and 'maxvals').")
-    parser.add_argument("--out", type=str, default="", help="Output file path (or directory when --family suite).")
+    parser.add_argument("--n", type=int, default=50, help="Number of agents (ignored for 'suite'/'grid').")
+    parser.add_argument("--out", type=str, default="", help="Output file path (or directory when --family suite/grid).")
     args = parser.parse_args()
 
-    if args.family == "suite":
+    if args.family == "grid":
+        out_dir = args.out or os.path.join(os.path.dirname(__file__), "..", "data", "suite")
+        os.makedirs(out_dir, exist_ok=True)
+        count = 0
+        for fam_idx, fam in enumerate(FAMILIES):
+            for n_val in (30, 150, 500):
+                for seed_id in range(6):
+                    inst_seed = args.seed * 10000 + fam_idx * 100 + n_val + seed_id * 17
+                    content, hid_str = generate_instance(fam, inst_seed, n_val)
+                    stem = f"{fam}_n{n_val}_s{seed_id}"
+                    with open(os.path.join(out_dir, f"{stem}.in"), "w", encoding="utf-8") as f:
+                        f.write(content)
+                    with open(os.path.join(out_dir, f"{stem}.hid"), "w", encoding="utf-8") as f:
+                        f.write(hid_str)
+                    count += 1
+        print(f"Generated {count} grid instances (+ .hid) in {out_dir}")
+    elif args.family == "suite":
         out_dir = args.out or os.path.join(os.path.dirname(__file__), "..", "data")
         os.makedirs(out_dir, exist_ok=True)
         rng = random.Random(args.seed)

@@ -3,10 +3,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-SRC_CPP="$ROOT_DIR/src/solve.cpp"
-DATA_DIR="$ROOT_DIR/data"
-RESULTS_CSV="$ROOT_DIR/results/log.csv"
 TAG="${1:-manual}"
+DATA_DIR="${2:-$ROOT_DIR/data}"
+SRC_CPP="${3:-$ROOT_DIR/src/solve.cpp}"
+RESULTS_CSV="$ROOT_DIR/results/log.csv"
 DEBUG_FLAG="${BENCH_DEBUG:--DDEBUG}"
 
 EXE_EXT=""
@@ -18,7 +18,7 @@ case "$(uname -s)" in
         ;;
 esac
 
-SOLVER_BIN="$ROOT_DIR/src/solve${EXE_EXT}"
+SOLVER_BIN="$ROOT_DIR/.bench_solver${EXE_EXT}"
 LOCAL_SCORER_CPP="$ROOT_DIR/tools/local_scorer.cpp"
 LOCAL_SCORER_BIN="$ROOT_DIR/tools/local_scorer${EXE_EXT}"
 MY_SCORER_CPP="$ROOT_DIR/tools/my_scorer.cpp"
@@ -45,7 +45,7 @@ fi
 
 TMP_OUT="$ROOT_DIR/.bench_tmp.out"
 TMP_ERR="$ROOT_DIR/.bench_tmp.err"
-trap 'rm -f "$TMP_OUT" "$TMP_ERR"' EXIT
+trap 'rm -f "$TMP_OUT" "$TMP_ERR" "$SOLVER_BIN"' EXIT
 
 HAS_GNU_TIMEOUT=0
 if command -v timeout >/dev/null 2>&1 && timeout --version >/dev/null 2>&1; then
@@ -134,7 +134,7 @@ for in_file in "${INPUTS[@]}"; do
     if [[ "$base" == sample*.in ]]; then
         family="sample"
     else
-        family="$(echo "$base" | sed -E 's/(_small|_n[0-9]+|_[0-9]+)?\.in$//')"
+        family="$(echo "$base" | sed -E 's/(_small|_n[0-9]+(_s[0-9]+)?|_[0-9]+)?\.in$//')"
     fi
 
     if [[ -z "${fam_cnt[$family]+x}" ]]; then
@@ -148,9 +148,9 @@ for in_file in "${INPUTS[@]}"; do
     : > "$TMP_ERR"
     t_start="$(date +%s%N 2>/dev/null || echo 0)"
     if [[ $HAS_GNU_TIMEOUT -eq 1 ]]; then
-        timeout 7 "$SOLVER_BIN" < "$in_file" > "$TMP_OUT" 2> "$TMP_ERR" || run_status=$?
+        TIME_SCALE=1.0 timeout 7 "$SOLVER_BIN" < "$in_file" > "$TMP_OUT" 2> "$TMP_ERR" || run_status=$?
     else
-        "$SOLVER_BIN" < "$in_file" > "$TMP_OUT" 2> "$TMP_ERR" || run_status=$?
+        TIME_SCALE=1.0 "$SOLVER_BIN" < "$in_file" > "$TMP_OUT" 2> "$TMP_ERR" || run_status=$?
     fi
     t_end="$(date +%s%N 2>/dev/null || echo 0)"
     elapsed_ms="-"
