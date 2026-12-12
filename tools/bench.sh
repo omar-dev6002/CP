@@ -117,8 +117,8 @@ fi
 
 # --- SOLVER BENCHMARK ---
 echo "=== SOLVER BENCHMARK ==="
-printf "%-26s %-10s %-12s %-14s\n" "Instance" "Valid" "Points" "Budget"
-printf "%-26s %-10s %-12s %-14s\n" "--------------------------" "----------" "------------" "--------------"
+printf "%-26s %-10s %-12s %-10s %-20s\n" "Instance" "Valid" "Points" "Time(ms)" "Budget"
+printf "%-26s %-10s %-12s %-10s %-20s\n" "--------------------------" "----------" "------------" "----------" "--------------------"
 
 shopt -s nullglob
 INPUTS=("$DATA_DIR"/*.in)
@@ -146,10 +146,16 @@ for in_file in "${INPUTS[@]}"; do
 
     run_status=0
     : > "$TMP_ERR"
+    t_start="$(date +%s%N 2>/dev/null || echo 0)"
     if [[ $HAS_GNU_TIMEOUT -eq 1 ]]; then
         timeout 5 "$SOLVER_BIN" < "$in_file" > "$TMP_OUT" 2> "$TMP_ERR" || run_status=$?
     else
         "$SOLVER_BIN" < "$in_file" > "$TMP_OUT" 2> "$TMP_ERR" || run_status=$?
+    fi
+    t_end="$(date +%s%N 2>/dev/null || echo 0)"
+    elapsed_ms="-"
+    if [[ "$t_start" =~ ^[0-9]+$ && "$t_end" =~ ^[0-9]+$ && "$t_start" -gt 0 ]]; then
+        elapsed_ms=$(( (t_end - t_start) / 1000000 ))
     fi
 
     valid="INVALID"
@@ -157,10 +163,16 @@ for in_file in "${INPUTS[@]}"; do
     budget_status="-"
     if [[ -s "$TMP_ERR" ]]; then
         err_line="$(tr -d '\r' < "$TMP_ERR" | tail -n1)"
+        rep_prefix=""
+        if echo "$err_line" | grep -q "REPAIR=SUCCEEDED"; then
+            rep_prefix="REPAIRED/"
+        elif echo "$err_line" | grep -q "REPAIR=FAILED"; then
+            rep_prefix="REP_FAIL/"
+        fi
         if echo "$err_line" | grep -q "OVER BUDGET"; then
-            budget_status="OVER BUDGET"
+            budget_status="${rep_prefix}OVER BUDGET"
         elif echo "$err_line" | grep -q "OK"; then
-            budget_status="OK"
+            budget_status="${rep_prefix}OK"
         fi
     fi
 
@@ -193,7 +205,7 @@ for in_file in "${INPUTS[@]}"; do
         valid="RE"
     fi
 
-    printf "%-26s %-10s %-12s %-14s\n" "$base" "$valid" "$points" "$budget_status"
+    printf "%-26s %-10s %-12s %-10s %-20s\n" "$base" "$valid" "$points" "$elapsed_ms" "$budget_status"
     echo "${TIMESTAMP},${TAG},${base},${family},${valid},${points}" >> "$RESULTS_CSV"
 
     fam_sum["$family"]="$(awk -v a="${fam_sum[$family]}" -v b="$points" 'BEGIN { printf "%.6f", a + b }')"

@@ -1,3 +1,4 @@
 *.exe
 .bench_tmp.*
+.stress_tmp/
 __pycache__/

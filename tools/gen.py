@@ -2,7 +2,6 @@
 """Random feasible instance generator for icpc-routing."""
 
 import argparse
-import math
 import os
 import random
 from typing import List, Tuple
@@ -16,6 +15,7 @@ FAMILIES = [
     "dense-dag",
     "wide-intervals",
     "narrow-intervals",
+    "maxvals",
 ]
 
 
@@ -23,13 +23,12 @@ def rand_3dec(rng: random.Random, lo: float, hi: float) -> float:
     return round(rng.uniform(lo, hi), 3)
 
 
-def to_milli(x: float) -> int:
-    return int(round(x * 1000.0))
-
-
 def generate_instance(family: str, seed: int, n: int) -> Tuple[str, str]:
     if family not in FAMILIES:
         raise ValueError(f"Unknown family: {family}. Choose from {FAMILIES}")
+
+    if family == "maxvals":
+        n = 500
 
     rng = random.Random(seed)
 
@@ -41,22 +40,29 @@ def generate_instance(family: str, seed: int, n: int) -> Tuple[str, str]:
         pos[agent] = idx + 1  # 1..N
 
     # 2. Parameters based on family.
-    slack = 1.5
+    # N, L0, B, O, pin, pout are all integers; Q, S, R are reals (up to 3 decimals).
+    slack_num = 150
+    slack_den = 100
     if family == "loose":
-        slack = 3.0
+        slack_num = 300
     elif family == "tight":
-        slack = 1.02
+        slack_num = 102
     elif family == "cost-heavy":
-        slack = 1.15
+        slack_num = 115
+    elif family == "maxvals":
+        slack_num = 200
 
-    l0 = rand_3dec(rng, 0.5, 20.0)
-    if family == "cost-heavy":
-        l0 = rand_3dec(rng, 10.0, 50.0)
+    if family == "maxvals":
+        l0 = 200000
+    elif family == "cost-heavy":
+        l0 = rng.randint(10, 50)
+    else:
+        l0 = rng.randint(1, 20)
 
     q_vals: List[float] = []
-    o_vals: List[float] = []
-    pin_vals: List[float] = []
-    pout_vals: List[float] = []
+    o_vals: List[int] = []
+    pin_vals: List[int] = []
+    pout_vals: List[int] = []
 
     for _ in range(n):
         if family == "gain-heavy":
@@ -64,14 +70,18 @@ def generate_instance(family: str, seed: int, n: int) -> Tuple[str, str]:
         else:
             q_vals.append(rand_3dec(rng, 5.0, 50.0))
 
-        if family == "cost-heavy":
-            o_vals.append(rand_3dec(rng, 20.0, 100.0))
-            pin_vals.append(rand_3dec(rng, 10.0, 50.0))
-            pout_vals.append(rand_3dec(rng, 5.0, 30.0))
+        if family == "maxvals":
+            o_vals.append(50000)
+            pin_vals.append(10000)
+            pout_vals.append(10000)
+        elif family == "cost-heavy":
+            o_vals.append(rng.randint(20, 100))
+            pin_vals.append(rng.randint(10, 50))
+            pout_vals.append(rng.randint(5, 30))
         else:
-            o_vals.append(rand_3dec(rng, 0.5, 10.0))
-            pin_vals.append(rand_3dec(rng, 0.2, 5.0))
-            pout_vals.append(rand_3dec(rng, 0.2, 5.0))
+            o_vals.append(rng.randint(1, 10))
+            pin_vals.append(rng.randint(1, 5))
+            pout_vals.append(rng.randint(1, 5))
 
     # 3. Matrices S (0..100) and R (0..1).
     s_mat: List[List[float]] = [[0.0] * n for _ in range(n)]
@@ -133,27 +143,26 @@ def generate_instance(family: str, seed: int, n: int) -> Tuple[str, str]:
         r_bound = min(n, p + right_pad)
         intervals.append((l_bound, r_bound))
 
-    # 6. Exact hidden cost in milli-units (x1000) -> Cost * 10^6.
-    t_milli = to_milli(l0)
-    cost_micro = 0
+    # 6. Exact integer hidden cost and integer budget B <= 1e15.
+    t = l0
+    hidden_cost = 0
     for agent in perm:
-        o_m = to_milli(o_vals[agent])
-        pin_m = to_milli(pin_vals[agent])
-        pout_m = to_milli(pout_vals[agent])
-        cost_micro += pin_m * t_milli + pout_m * o_m
-        t_milli += o_m
+        hidden_cost += pin_vals[agent] * t + pout_vals[agent] * o_vals[agent]
+        t += o_vals[agent]
 
-    # Compute exact B in milli-units so B_m * 1000 >= ceil(cost_micro * slack).
-    slack_num = int(round(slack * 100))
-    slack_den = 100
-    b_milli = (cost_micro * slack_num + slack_den * 1000 - 1) // (slack_den * 1000)
-    b_val = b_milli / 1000.0
+    b_val = (hidden_cost * slack_num + slack_den - 1) // slack_den
+    if b_val < hidden_cost:
+        b_val = hidden_cost
+    if b_val > 10**15:
+        b_val = min(10**15, max(hidden_cost, b_val))
+    if b_val < 1:
+        b_val = 1
 
     # 7. Format output.
     lines: List[str] = []
-    lines.append(f"{n} {l0:.3f} {b_val:.3f}")
+    lines.append(f"{n} {l0} {b_val}")
     for i in range(n):
-        lines.append(f"{q_vals[i]:.3f} {o_vals[i]:.3f} {pin_vals[i]:.3f} {pout_vals[i]:.3f}")
+        lines.append(f"{q_vals[i]:.3f} {o_vals[i]} {pin_vals[i]} {pout_vals[i]}")
     for i in range(n):
         lines.append(" ".join(f"{s_mat[i][j]:.3f}" for j in range(n)))
     for i in range(n):
@@ -172,7 +181,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Generate feasible icpc-routing instances.")
     parser.add_argument("--family", choices=FAMILIES + ["suite"], required=True, help="Instance family or 'suite'.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed.")
-    parser.add_argument("--n", type=int, default=50, help="Number of agents (ignored for 'suite').")
+    parser.add_argument("--n", type=int, default=50, help="Number of agents (ignored for 'suite' and 'maxvals').")
     parser.add_argument("--out", type=str, default="", help="Output file path (or directory when --family suite).")
     args = parser.parse_args()
 
@@ -180,26 +189,34 @@ def main() -> None:
         out_dir = args.out or os.path.join(os.path.dirname(__file__), "..", "data")
         os.makedirs(out_dir, exist_ok=True)
         rng = random.Random(args.seed)
+        count = 0
         for fam in FAMILIES:
+            if fam == "maxvals":
+                s_max = rng.randint(1, 10**6)
+                content_max, hid_max = generate_instance(fam, s_max, 500)
+                with open(os.path.join(out_dir, "maxvals_n500.in"), "w", encoding="utf-8") as f:
+                    f.write(content_max)
+                with open(os.path.join(out_dir, "maxvals_n500.hid"), "w", encoding="utf-8") as f:
+                    f.write(hid_max)
+                count += 1
+                continue
+
             n_small = rng.randint(5, 20)
             s_small = rng.randint(1, 10**6)
             content_small, hid_small = generate_instance(fam, s_small, n_small)
-            path_small = os.path.join(out_dir, f"{fam}_small.in")
-            hid_path_small = os.path.join(out_dir, f"{fam}_small.hid")
-            with open(path_small, "w", encoding="utf-8") as f:
+            with open(os.path.join(out_dir, f"{fam}_small.in"), "w", encoding="utf-8") as f:
                 f.write(content_small)
-            with open(hid_path_small, "w", encoding="utf-8") as f:
+            with open(os.path.join(out_dir, f"{fam}_small.hid"), "w", encoding="utf-8") as f:
                 f.write(hid_small)
 
             s_large = rng.randint(1, 10**6)
             content_large, hid_large = generate_instance(fam, s_large, 500)
-            path_large = os.path.join(out_dir, f"{fam}_n500.in")
-            hid_path_large = os.path.join(out_dir, f"{fam}_n500.hid")
-            with open(path_large, "w", encoding="utf-8") as f:
+            with open(os.path.join(out_dir, f"{fam}_n500.in"), "w", encoding="utf-8") as f:
                 f.write(content_large)
-            with open(hid_path_large, "w", encoding="utf-8") as f:
+            with open(os.path.join(out_dir, f"{fam}_n500.hid"), "w", encoding="utf-8") as f:
                 f.write(hid_large)
-        print(f"Generated {len(FAMILIES) * 2} suite instances (+ .hid) in {out_dir}")
+            count += 2
+        print(f"Generated {count} suite instances (+ .hid) in {out_dir}")
     else:
         content, hid_str = generate_instance(args.family, args.seed, args.n)
         if args.out:

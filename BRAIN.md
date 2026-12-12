@@ -9,46 +9,47 @@
   - Intervals: $N$ pairs $(l_i, r_i)$ requiring position of agent $i$ in $[l_i, r_i]$.
   - Budget: $\text{Cost} \le B$, otherwise score is `0`.
 - **Input format**:
-  - `N`, `L0`, `B`
-  - `N` lines: `Q O pin pout`
-  - `N x N` matrix `S` (gain in `[0, 100]`)
-  - `N x N` matrix `R` (risk in `[0, 1]`)
-  - `M` precedence pairs `u v` (`u` before `v`)
-  - `N` lines: `l r`
+  - `N`, `L0`, `B` (integers; `B <= 1e15`)
+  - `N` lines: `Q` (real) `O` `pin` `pout` (integers)
+  - `N x N` matrix `S` (gain in `[0, 100]`, real)
+  - `N x N` matrix `R` (risk in `[0, 1]`, real)
+  - `M` precedence pairs `u v` (`u` before `v`, integers)
+  - `N` lines: `l r` (integers, `1 <= l <= r <= N`)
 - **Objective & Cost**:
   - $T_k = L_0 + \sum_{j < k} O_{p_j}$
   - $\text{Cost} = \sum_{k=1}^N (\text{pin}_{p_k} \cdot T_k + \text{pout}_{p_k} \cdot O_{p_k}) = \text{const} + \sum_{j < k} O_{p_j} \cdot \text{pin}_{p_k}$
   - $G = \sum_{k=1}^{N-1} S[p_k][p_{k+1}]$, $E = \sum_{k=1}^{N-1} R[p_k][p_{k+1}]$, $Q = \sum_{i=1}^N Q_i$, $U = Q + 100(N-1)$
   - $\text{Points} = 100 \cdot \frac{Q + G}{U} \cdot \exp(-\text{Cost} / B) \cdot \exp(-0.002 \cdot E)$
-- **Precision**: Real numbers have up to 3 decimals; parse as `int64` scaled by `1000` for exact arithmetic.
+- **Precision**: Only `Q, S, R` are reals (1-3 digits, optional `.`, 1-3 decimals); parse as `int64` x1000. `N, L0, B, O, pin, pout, Cost` are exact `int64` integers (no x1000 scaling, avoiding overflow on `maxvals` up to `1e15`).
 
 ## Decisions
-- Use `int64` (`long long` / `__int128` where needed for products) with x1000 fixed-point scaling.
-- Keep `src/solve.cpp` single-file C++17 with no file I/O.
-- Phase 0 is scaffold, memory, and benchmarking tooling only (no solver optimization yet).
-- Official scorer pending; `my_scorer` verified on samples.
-- Windows Git Bash builds use `-static` in `bench.sh` to avoid MSYS2/MinGW64 DLL mismatches.
+- Parse `N, L0, B, O, pin, pout` as exact `int64`; parse `Q, S, R` as `int64` x1000.
+- Keep `src/solve.cpp` single-file C++17 with `fread` fast input and no file I/O; debug output gated behind `-DDEBUG`.
+- Official scorer pending; `my_scorer` verified on samples and updated for integer `L0, B, O, pin, pout`.
+- Windows Git Bash builds use `-static` in `bench.sh` and `stress.sh` to avoid MSYS2/MinGW64 DLL mismatches.
 
 ## Status
 - **Done**:
-  - Phase 0: scaffold, `my_scorer.cpp`, `gen.py`, `bench.sh`, `results/log.csv`, and statement samples.
-  - Phase 1A: generator audit passed — all 16 `.hid` permutations in `data/` scored `VALID` with expected `B/Cost` ratios (`1.02`–`3.00`).
-  - Phase 1B: implemented `src/solve.cpp` v1 (`fread` scanner, `x1000` `int64` parsing, DAG forward/backward window tightening, EDF with Smith's rule `pin/O` tie-break, exact `Cost` check behind `-DDEBUG`).
-  - Phase 1C: ran `bench.sh` (`edf-v1`): `17/18` valid (`sample1` = `14.071486`, `sample2` = `0.183632`; only `tight_small.in` was `OVER BUDGET`), overall avg `21.318533`. Archived `src/best_21.318533.cpp`.
+  - Phase 0 & 1: scaffold, `my_scorer`, `gen.py` + `.hid` audit, `bench.sh`, EDF v1 (`best_21.318533.cpp`).
+  - Phase 2A: fixed `gen.py` integer types (`L0, B, O, pin, pout`), added `maxvals` (`N=500`), added `tools/validate_input.py` (`19/19 OK`), verified `int64` bounds on `maxvals_n500.in` (`Cost=6.3625e13`, `max_T=2.515e7`, `max_term=2.52e11`).
+  - Phase 2B: added `tools/brute.cpp` (`N<=8`) and `tools/stress.sh` (`500` tiny cases: `482` feasible, `1/482` invalid, `221/482` suboptimal, avg ratio `0.934911`).
+  - Phase 2C: implemented `prefO`, `prefW`, block-swap `dCost`/`dG`/`dE`, direct-scan `can_swap_blocks`, and `-DTEST_DELTAS` (`1,000,000` random moves across `tight_small` and `maxvals_n500`: `0` mismatches).
+  - Phase 2D: added Cost-only first-improvement local-search budget repair; `bench.sh` (`edf-repair-v2`) scored `19/19 VALID`, overall avg `22.379309`. Archived `src/best_22.379309.cpp`.
 - **In progress**:
-  - Phase 1 complete; preparing Phase 2 (budget repair / optimization of Cost, G, E).
+  - Phase 2 complete; preparing Phase 3 (full objective `Points` optimization).
 - **Next**:
   - Swap in `tools/local_scorer.cpp` when available.
-  - Phase 2: fast delta evaluation (tested vs full recomputation) and local search / SA to fix over-budget instances and optimize `Cost`, `G`, and `E`.
+  - Phase 3: optimize full `Points` (`G`, `E`, `Cost`) via Simulated Annealing / ILS using verified deltas and budget feasibility/penalty.
 
 ## Experiments
 | Run | Description | Avg Score | Verdict |
 |---|---|---|---|
-| `placeholder-1toN` | Trivial `1..N` output (`1/18` valid: `sample1.in` = `11.647903`) | `0.647106` | Phase 0 baseline |
-| `edf-v1` | Tightened windows + EDF + Smith's rule tie-break (`17/18` valid; `tight_small.in` `OVER BUDGET`) | `21.318533` | New best (`src/best_21.318533.cpp`) |
+| `placeholder-1toN` | Trivial `1..N` output (`1/18` valid) | `0.647106` | Phase 0 baseline |
+| `edf-v1` | Tightened windows + EDF + Smith's rule (`17/18` valid) | `21.318533` | Archived (`src/best_21.318533.cpp`) |
+| `edf-repair-v2` | Integer Cost `int64` + block-swap deltas + Cost repair (`19/19` valid; stress `481/482` feasible valid) | `22.379309` | New best (`src/best_22.379309.cpp`) |
 
 ## Ideas backlog
-- Topological sort + greedy construction respecting intervals `[l, r]`.
-- Exact delta evaluation for adjacent swaps, 2-opt, relocate/insert, and block moves (verify against full recomputation).
-- Simulated annealing / Late Acceptance Hill Climbing / Iterated Local Search with adaptive penalty for budget/precedence/interval violations.
-- Smith's rule / WSPT ordering intuition for $\sum_{j<k} O_{p_j} \text{pin}_{p_k}$ (ratio $O_i / \text{pin}_i$).
+- Ultra-tight benchmark families: `B = 1.00`, `1.01`, `1.05` times the best cost found by the repair step, generated by a script that runs the cost-minimizer and rewrites `B` (the found order is a valid witness, so the instance stays feasible).
+- Multi-start / randomized EDF tie-breaking + SA/ILS optimizing full `Points` (`(Q+G) * exp(-Cost/B) * exp(-0.002*E)`).
+- Fast incremental `Points` evaluation (or `log(Points)` = `log(Q+G) - Cost/B - 0.002*E`) in SA/local search.
+- Exact `pos[]`-based predecessor/successor checks + non-adjacent swap / 2-opt moves when valid.

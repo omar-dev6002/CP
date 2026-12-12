@@ -68,17 +68,6 @@ bool read_milli(std::istream& in, i64& out) {
     return parse_milli(tok, out);
 }
 
-std::string format_micro(i128 v) {
-    bool neg = v < 0;
-    if (neg) v = -v;
-    i64 whole = static_cast<i64>(v / 1000000);
-    i64 frac = static_cast<i64>((v % 1000000) / 1000);
-    std::ostringstream oss;
-    if (neg) oss << '-';
-    oss << whole << '.' << std::setw(3) << std::setfill('0') << frac;
-    return oss.str();
-}
-
 std::string format_milli(i64 v) {
     bool neg = v < 0;
     if (neg) v = -v;
@@ -110,17 +99,16 @@ int main(int argc, char** argv) {
     }
 
     int n = 0;
-    i64 l0_m = 0, b_m = 0;
-    if (!(fin >> n) || !read_milli(fin, l0_m) || !read_milli(fin, b_m) || n <= 0) {
+    i64 l0 = 0, b_lim = 0;
+    if (!(fin >> n >> l0 >> b_lim) || n <= 0) {
         std::cerr << "Error: invalid instance header\n";
         return 2;
     }
 
-    std::vector<i64> q_m(n), o_m(n), pin_m(n), pout_m(n);
+    std::vector<i64> q_m(n), o_val(n), pin_val(n), pout_val(n);
     i64 q_sum_m = 0;
     for (int i = 0; i < n; ++i) {
-        if (!read_milli(fin, q_m[i]) || !read_milli(fin, o_m[i]) ||
-            !read_milli(fin, pin_m[i]) || !read_milli(fin, pout_m[i])) {
+        if (!read_milli(fin, q_m[i]) || !(fin >> o_val[i] >> pin_val[i] >> pout_val[i])) {
             std::cerr << "Error: invalid agent line " << (i + 1) << "\n";
             return 2;
         }
@@ -214,18 +202,17 @@ int main(int argc, char** argv) {
         }
     }
 
-    i64 t_m = l0_m;
-    i128 cost_micro = 0;
+    i64 t = l0;
+    i128 cost = 0;
     for (int k = 0; k < n; ++k) {
         int idx = perm[k] - 1;
-        cost_micro += static_cast<i128>(pin_m[idx]) * t_m +
-                      static_cast<i128>(pout_m[idx]) * o_m[idx];
-        t_m += o_m[idx];
+        cost += static_cast<i128>(pin_val[idx]) * t +
+                static_cast<i128>(pout_val[idx]) * o_val[idx];
+        t += o_val[idx];
     }
 
-    i128 budget_micro = static_cast<i128>(b_m) * 1000;
-    if (cost_micro > budget_micro) {
-        return fail("Cost " + format_micro(cost_micro) + " > B " + format_milli(b_m));
+    if (cost > static_cast<i128>(b_lim)) {
+        return fail("Cost " + std::to_string(static_cast<i64>(cost)) + " > B " + std::to_string(b_lim));
     }
 
     i64 g_m = 0;
@@ -241,8 +228,8 @@ int main(int argc, char** argv) {
     long double points = 0.0L;
     if (u_m > 0) {
         long double frac = static_cast<long double>(q_sum_m + g_m) / static_cast<long double>(u_m);
-        long double cost_ratio = (b_m > 0)
-            ? static_cast<long double>(cost_micro) / static_cast<long double>(budget_micro)
+        long double cost_ratio = (b_lim > 0)
+            ? static_cast<long double>(cost) / static_cast<long double>(b_lim)
             : 0.0L;
         long double e_val = static_cast<long double>(e_m) / 1000.0L;
         points = 100.0L * frac * std::expl(-cost_ratio) * std::expl(-0.002L * e_val);
@@ -250,8 +237,8 @@ int main(int argc, char** argv) {
 
     std::cout << std::fixed << std::setprecision(6)
               << "VALID points=" << points
-              << " cost=" << format_micro(cost_micro)
-              << " B=" << format_milli(b_m)
+              << " cost=" << static_cast<i64>(cost)
+              << " B=" << b_lim
               << " G=" << format_milli(g_m)
               << " E=" << format_milli(e_m) << "\n";
     return 0;
