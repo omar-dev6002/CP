@@ -117,8 +117,8 @@ fi
 
 # --- SOLVER BENCHMARK ---
 echo "=== SOLVER BENCHMARK ==="
-printf "%-26s %-10s %-12s %-10s %-20s\n" "Instance" "Valid" "Points" "Time(ms)" "Budget"
-printf "%-26s %-10s %-12s %-10s %-20s\n" "--------------------------" "----------" "------------" "----------" "--------------------"
+printf "%-26s %-10s %-12s %-10s %-11s %-20s\n" "Instance" "Valid" "Points" "Time(ms)" "Iters/s" "Budget"
+printf "%-26s %-10s %-12s %-10s %-11s %-20s\n" "--------------------------" "----------" "------------" "----------" "-----------" "--------------------"
 
 shopt -s nullglob
 INPUTS=("$DATA_DIR"/*.in)
@@ -148,7 +148,7 @@ for in_file in "${INPUTS[@]}"; do
     : > "$TMP_ERR"
     t_start="$(date +%s%N 2>/dev/null || echo 0)"
     if [[ $HAS_GNU_TIMEOUT -eq 1 ]]; then
-        timeout 5 "$SOLVER_BIN" < "$in_file" > "$TMP_OUT" 2> "$TMP_ERR" || run_status=$?
+        timeout 7 "$SOLVER_BIN" < "$in_file" > "$TMP_OUT" 2> "$TMP_ERR" || run_status=$?
     else
         "$SOLVER_BIN" < "$in_file" > "$TMP_OUT" 2> "$TMP_ERR" || run_status=$?
     fi
@@ -161,8 +161,15 @@ for in_file in "${INPUTS[@]}"; do
     valid="INVALID"
     points="0.000000"
     budget_status="-"
+    ips_val="-"
     if [[ -s "$TMP_ERR" ]]; then
         err_line="$(tr -d '\r' < "$TMP_ERR" | tail -n1)"
+        if echo "$err_line" | grep -q "time_ms="; then
+            elapsed_ms="$(echo "$err_line" | sed -n 's/.*time_ms=\([0-9.]*\).*/\1/p' | head -n1)"
+        fi
+        if echo "$err_line" | grep -q "ips="; then
+            ips_val="$(echo "$err_line" | sed -n 's/.*ips=\([0-9.]*\).*/\1/p' | head -n1)"
+        fi
         rep_prefix=""
         if echo "$err_line" | grep -q "REPAIR=SUCCEEDED"; then
             rep_prefix="REPAIRED/"
@@ -177,18 +184,22 @@ for in_file in "${INPUTS[@]}"; do
     fi
 
     if [[ $run_status -eq 0 ]]; then
-        scorer_out="$("$SCORER_BIN" "$in_file" "$TMP_OUT" 2>&1 | tr -d '\r' || true)"
-        if echo "$scorer_out" | grep -q "points="; then
-            points="$(echo "$scorer_out" | sed -n 's/.*points=\([0-9.eE+-]*\).*/\1/p' | head -n1)"
-            if echo "$scorer_out" | grep -q "^VALID"; then
-                valid="VALID"
-            fi
+        if [[ "$elapsed_ms" != "-" ]] && awk -v t="$elapsed_ms" 'BEGIN { exit !(t > 5000.0) }'; then
+            valid="TLE"
         else
-            last_num="$(echo "$scorer_out" | grep -Eo '[0-9]+(\.[0-9]+)?' | tail -n1 || true)"
-            if [[ -n "$last_num" ]]; then
-                points="$last_num"
-                if awk -v p="$points" 'BEGIN { exit !(p > 0) }'; then
+            scorer_out="$("$SCORER_BIN" "$in_file" "$TMP_OUT" 2>&1 | tr -d '\r' || true)"
+            if echo "$scorer_out" | grep -q "points="; then
+                points="$(echo "$scorer_out" | sed -n 's/.*points=\([0-9.eE+-]*\).*/\1/p' | head -n1)"
+                if echo "$scorer_out" | grep -q "^VALID"; then
                     valid="VALID"
+                fi
+            else
+                last_num="$(echo "$scorer_out" | grep -Eo '[0-9]+(\.[0-9]+)?' | tail -n1 || true)"
+                if [[ -n "$last_num" ]]; then
+                    points="$last_num"
+                    if awk -v p="$points" 'BEGIN { exit !(p > 0) }'; then
+                        valid="VALID"
+                    fi
                 fi
             fi
         fi
@@ -205,7 +216,7 @@ for in_file in "${INPUTS[@]}"; do
         valid="RE"
     fi
 
-    printf "%-26s %-10s %-12s %-10s %-20s\n" "$base" "$valid" "$points" "$elapsed_ms" "$budget_status"
+    printf "%-26s %-10s %-12s %-10s %-11s %-20s\n" "$base" "$valid" "$points" "$elapsed_ms" "$ips_val" "$budget_status"
     echo "${TIMESTAMP},${TAG},${base},${family},${valid},${points}" >> "$RESULTS_CSV"
 
     fam_sum["$family"]="$(awk -v a="${fam_sum[$family]}" -v b="$points" 'BEGIN { printf "%.6f", a + b }')"
