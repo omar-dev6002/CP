@@ -1111,15 +1111,11 @@ int main(int argc, char** argv) {
 
     // Track best_feasible separately (Cost <= B and true objective best).
     std::vector<int> best_feas_p;
-    i64 best_feas_cost = 0, best_feas_g = 0, best_feas_e = 0;
     double best_feas_obj = -1e30;
     bool has_best_feas = false;
     if (st.cost <= inst.b_lim) {
         has_best_feas = true;
         best_feas_p = st.p;
-        best_feas_cost = st.cost;
-        best_feas_g = st.g_m;
-        best_feas_e = st.e_m;
         best_feas_obj = init_obj;
     }
 
@@ -1196,6 +1192,7 @@ int main(int argc, char** argv) {
     uint64_t mv_feas[3] = {0, 0, 0};
     uint64_t mv_acc[3] = {0, 0, 0};
     uint64_t q_prop[4] = {0, 0, 0, 0};
+    uint64_t q_feas[4] = {0, 0, 0, 0};
     uint64_t q_acc[4] = {0, 0, 0, 0};
     int cur_q = 0;
 
@@ -1222,6 +1219,7 @@ int main(int argc, char** argv) {
                 sample_block_move(n, rng, a, b, c);
                 if (!st.can_swap_blocks(a, b, c)) continue;
                 ++mv_feas[0];
+                ++q_feas[cur_q];
                 i64 dCost = st.delta_cost_swap_blocks(a, b, c);
                 i64 dG = 0, dE = 0;
                 st.delta_ge_swap_blocks(a, b, c, dG, dE);
@@ -1233,15 +1231,10 @@ int main(int argc, char** argv) {
                     ++mv_acc[0];
                     ++q_acc[cur_q];
                     if (st.cost <= inst.b_lim) {
-                        double true_obj = (cur_rho > 0.0 && st.cost <= inst.b_lim)
-                            ? cand_phi
-                            : eval_true_obj(inst, st.cost, st.g_m, st.e_m, inv_b);
+                        double true_obj = cand_phi;
                         if (!has_best_feas || true_obj > best_feas_obj) {
                             has_best_feas = true;
                             best_feas_p = st.p;
-                            best_feas_cost = st.cost;
-                            best_feas_g = st.g_m;
-                            best_feas_e = st.e_m;
                             best_feas_obj = true_obj;
                         }
                     }
@@ -1252,6 +1245,7 @@ int main(int argc, char** argv) {
                 sample_swap_two_move(n, rng, i, j);
                 if (!st.can_swap_two(i, j)) continue;
                 ++mv_feas[1];
+                ++q_feas[cur_q];
                 i64 dCost = st.delta_cost_swap_two(i, j);
                 i64 dG = 0, dE = 0;
                 st.delta_ge_swap_two(i, j, dG, dE);
@@ -1267,9 +1261,6 @@ int main(int argc, char** argv) {
                         if (!has_best_feas || true_obj > best_feas_obj) {
                             has_best_feas = true;
                             best_feas_p = st.p;
-                            best_feas_cost = st.cost;
-                            best_feas_g = st.g_m;
-                            best_feas_e = st.e_m;
                             best_feas_obj = true_obj;
                         }
                     }
@@ -1280,6 +1271,7 @@ int main(int argc, char** argv) {
                 if (!sample_cand_move(st, rng, a, b, c)) continue;
                 if (!st.can_swap_blocks(a, b, c)) continue;
                 ++mv_feas[2];
+                ++q_feas[cur_q];
                 i64 dCost = st.delta_cost_swap_blocks(a, b, c);
                 i64 dG = 0, dE = 0;
                 st.delta_ge_swap_blocks(a, b, c, dG, dE);
@@ -1295,9 +1287,6 @@ int main(int argc, char** argv) {
                         if (!has_best_feas || true_obj > best_feas_obj) {
                             has_best_feas = true;
                             best_feas_p = st.p;
-                            best_feas_cost = st.cost;
-                            best_feas_g = st.g_m;
-                            best_feas_e = st.e_m;
                             best_feas_obj = true_obj;
                         }
                     }
@@ -1415,10 +1404,10 @@ int main(int argc, char** argv) {
               << " swp2:" << mv_prop[1] << "/" << mv_feas[1] << "/" << mv_acc[1]
               << " cand:" << mv_prop[2] << "/" << mv_feas[2] << "/" << mv_acc[2] << "]"
               << std::setprecision(4)
-              << " qacc=[" << (q_prop[0] ? 1.0 * q_acc[0] / q_prop[0] : 0.0)
-              << "," << (q_prop[1] ? 1.0 * q_acc[1] / q_prop[1] : 0.0)
-              << "," << (q_prop[2] ? 1.0 * q_acc[2] / q_prop[2] : 0.0)
-              << "," << (q_prop[3] ? 1.0 * q_acc[3] / q_prop[3] : 0.0) << "]"
+              << " qacc=[" << (q_feas[0] ? 1.0 * q_acc[0] / q_feas[0] : 0.0)
+              << "," << (q_feas[1] ? 1.0 * q_acc[1] / q_feas[1] : 0.0)
+              << "," << (q_feas[2] ? 1.0 * q_acc[2] / q_feas[2] : 0.0)
+              << "," << (q_feas[3] ? 1.0 * q_acc[3] / q_feas[3] : 0.0) << "]"
               << " fallback=" << fallback_used
               << std::setprecision(6)
               << " init_obj=" << init_obj
@@ -1429,9 +1418,6 @@ int main(int argc, char** argv) {
     (void)repaired;
     (void)repair_needed;
     (void)init_obj;
-    (void)best_feas_cost;
-    (void)best_feas_g;
-    (void)best_feas_e;
     (void)best_feas_obj;
     (void)sa_iters;
     (void)hc_iters;
@@ -1440,6 +1426,7 @@ int main(int argc, char** argv) {
     (void)mv_feas;
     (void)mv_acc;
     (void)q_prop;
+    (void)q_feas;
     (void)q_acc;
     (void)fallback_used;
 #endif
