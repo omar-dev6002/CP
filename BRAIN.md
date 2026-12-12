@@ -27,19 +27,23 @@
 - Keep `src/solve.cpp` single-file C++17 with `fread` fast input and no file I/O; debug output gated behind `-DDEBUG`.
 - Official scorer pending; `my_scorer` verified on samples and updated for integer `L0, B, O, pin, pout`.
 - Windows Git Bash builds use `-static` in `bench.sh` and `stress.sh` to avoid MSYS2/MinGW64 DLL mismatches.
-- Hill-climbing objective: `log(Q+G) - Cost/B - 0.002*E`, clock checked every 512 iterations (`steady_clock` from start of `main`), stopping at `4.3 s`, with final from-scratch self-check and EDF-repaired fallback.
+- Hill-climbing objective: `log(Q+G) - Cost/B - 0.002*E`.
+- **Rules: every long loop checks the global deadline** (`Deadline::elapsed_ms()` from start of `main`, at least every 256 iterations or outer pass; repair soft `1500 ms`, hard `3500 ms`, search `4150 ms` <= `4300 ms`, safety net `4350 ms`, print by `4400 ms` using `best_valid_p` from-scratch fallback).
 
 ## Status
 - **Done**:
-  - Phase 0–2: scaffold, `my_scorer`, `gen.py`, `validate_input.py`, `brute.cpp`, `stress.sh`, `bench.sh`, `best_21.318533.cpp`, `best_22.379309.cpp`.
-  - Phase 3A: diagnosed `1/482` stress failure (`data/fail_385.in`: repair stuck in adjacent-block-swap local minimum `Cost=990 > B=988`, brute `Cost=985`). Permanently added `data/fail_385.in`, upgraded repair (all block swaps for `N<=60` + random perturbations/restarts up to `2.5 s`), added `20` ultra-tight cases (`B=min_cost`, `min_cost+1`) to `stress.sh`. Re-ran `stress.sh` (`520` cases, `502` feasible): **`0/502` invalid**, `29/502` suboptimal, avg ratio `0.997477`.
-  - Phase 3B–C: added internal `steady_clock` timer (`time_ms`), `bench.sh` internal timing + `Iters/s`, `(a, lenA, lenB)` 70%/30% neighborhood, and `TEST_FEAS` (`1,000,000` moves across `n=13` and `n=500`: `0` mismatches).
-  - Phase 3D–E: added hill climbing (`4.3 s` cap, 512-iter clock check, `XorShift64`, per-move stats, from-scratch self-check + fallback). Ran `bench.sh` (`hc-v3`): `18/20` valid (`2` small instances hit host-load TLE under MSYS wrapper), overall avg `29.455971` (`+7.076662` over `edf-repair-v2`). Archived `src/best_29.455971.cpp`.
+  - Phase 0–3: scaffold, `my_scorer`, `gen.py`, `validate_input.py`, `brute.cpp`, `stress.sh`, `bench.sh`, `fail_385.in`, `TEST_DELTAS`, `TEST_FEAS`, archived `best_21.318533.cpp`, `best_22.379309.cpp`, `best_29.455971.cpp`.
+  - Phase 4a (timing safety):
+    - Diagnosed `hc-v3` overshoots (`tight_small` max `4712.34 ms`, `risk-heavy_small` max `4415.57 ms` in 10x probes) via phase timestamps + missing clock checks in `repair_cost_descent` inner loops, perturbation loop, and 512-iter HC cadence.
+    - Added global `Deadline` (`REPAIR_SOFT=1500 ms`, `REPAIR_HARD=3500 ms`, `SEARCH=4150 ms`, `SAFETY=4350 ms`), 64-iter HC check, 256-iter repair checks, and `best_valid_p` fallback.
+    - Timing audit (`20` instances x `5` = `100` runs): `100/100 VALID`, max internal `4150.25 ms`, max wall `4311.12 ms`, `max_over_4300 = 0.00 ms`.
+    - Noisy machine (`9` `n500` instances + `4` parallel heavy copies): `9/9 VALID`, max internal `4151.38 ms`, max wall `4216.15 ms`.
+    - `bench.sh` (`deadline-v4a`): **`20/20 VALID`**, `0` TLE, all runs `4150.01–4150.16 ms`, overall avg `31.735557`. Archived `src/best_31.735557.cpp`.
 - **In progress**:
-  - Phase 3 complete; preparing Phase 4 (Simulated Annealing / multi-start / non-adjacent swaps).
+  - Phase 4a complete; ready for Phase 4b (Simulated Annealing / ILS / non-adjacent swaps for score).
 - **Next**:
   - Swap in `tools/local_scorer.cpp` when available.
-  - Phase 4: Simulated Annealing / ILS + non-adjacent swaps to escape local optima (`29/502` on stress, `cost-heavy`, `gain-heavy`, `dense-dag`), plus ultra-tight `B = 1.00, 1.01, 1.05 * best_cost` benchmark families.
+  - Phase 4b: Simulated Annealing / ILS + non-adjacent swaps using `Deadline` safety, plus ultra-tight `B = 1.00, 1.01, 1.05 * best_cost` families.
 
 ## Experiments
 | Run | Description | Avg Score | Verdict |
@@ -47,7 +51,8 @@
 | `placeholder-1toN` | Trivial `1..N` output (`1/18` valid) | `0.647106` | Phase 0 baseline |
 | `edf-v1` | Tightened windows + EDF + Smith's rule (`17/18` valid) | `21.318533` | Archived (`src/best_21.318533.cpp`) |
 | `edf-repair-v2` | Integer Cost `int64` + block-swap deltas + Cost repair (`19/19` valid; stress `481/482`) | `22.379309` | Archived (`src/best_22.379309.cpp`) |
-| `hc-v3` | Strong repair + `4.3 s` block-swap HC (`18/20` valid; stress `502/502` valid, avg ratio `0.997477`) | `29.455971` | New best (`src/best_29.455971.cpp`) |
+| `hc-v3` | Strong repair + `4.3 s` block-swap HC (`18/20` valid; stress `502/502` valid, avg ratio `0.997477`) | `29.455971` | Archived (`src/best_29.455971.cpp`) |
+| `deadline-v4a` | Global `Deadline` + `SAFETY=4350 ms` + 64-iter HC check (`20/20` valid, `0` TLE, 100/100 audit <= `4150.25 ms`) | `31.735557` | New best (`src/best_31.735557.cpp`) |
 
 ## Ideas backlog
 - Ultra-tight benchmark families: `B = 1.00`, `1.01`, `1.05` times the best cost found by the repair step, generated by a script that runs the cost-minimizer and rewrites `B` (the found order is a valid witness, so the instance stays feasible).

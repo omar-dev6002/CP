@@ -10,13 +10,36 @@
 #include <queue>
 #include <vector>
 
-#ifndef HC_TIME_SEC
-#define HC_TIME_SEC 4.3
+#ifndef HC_DEADLINE_MS
+#define HC_DEADLINE_MS 4150.0
 #endif
 
 namespace {
 
 using i64 = long long;
+
+struct Deadline {
+    std::chrono::steady_clock::time_point t_start;
+    static constexpr double REPAIR_SOFT_MS = 1500.0;
+    static constexpr double REPAIR_HARD_MS = 3500.0;
+    static constexpr double SEARCH_MS = HC_DEADLINE_MS;
+    static constexpr double SAFETY_MS = 4350.0;
+
+    Deadline() : t_start(std::chrono::steady_clock::now()) {}
+
+    double elapsed_ms() const {
+        return std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - t_start).count();
+    }
+
+    bool past(double limit_ms) const {
+        return elapsed_ms() >= limit_ms;
+    }
+
+    bool safety_hit() const {
+        return elapsed_ms() > SAFETY_MS;
+    }
+};
 
 struct XorShift64 {
     uint64_t state;
@@ -423,7 +446,8 @@ struct Move {
     int a, b, c;
 };
 
-void repair_cost_descent(State& st, XorShift64& rng, const std::vector<Move>& all_moves) {
+bool repair_cost_descent(State& st, XorShift64& rng, const std::vector<Move>& all_moves,
+                         const Deadline& dl, double limit_ms) {
     int n = st.inst->n;
     std::vector<int> order_i(n), order_t(n);
     std::iota(order_i.begin(), order_i.end(), 0);
@@ -438,13 +462,23 @@ void repair_cost_descent(State& st, XorShift64& rng, const std::vector<Move>& al
         }
     };
 
+    uint64_t checks = 0;
+    auto timed_out = [&]() -> bool {
+        if ((++checks & 255ULL) == 0) {
+            return dl.past(limit_ms) || dl.safety_hit();
+        }
+        return false;
+    };
+
     while (st.cost > st.inst->b_lim) {
+        if (dl.past(limit_ms) || dl.safety_hit()) return false;
         bool improved = false;
         shuffle_vec(order_i);
         shuffle_vec(order_t);
 
         for (int i : order_i) {
             for (int t : order_t) {
+                if (timed_out()) return false;
                 if (t == i) continue;
                 int a = (t > i) ? i : t;
                 int b = (t > i) ? i : (i - 1);
@@ -466,6 +500,7 @@ void repair_cost_descent(State& st, XorShift64& rng, const std::vector<Move>& al
             if (!all_moves.empty()) {
                 shuffle_vec(move_idx);
                 for (int id : move_idx) {
+                    if (timed_out()) return false;
                     const Move& mv = all_moves[id];
                     i64 dCost = st.delta_cost_swap_blocks(mv.a, mv.b, mv.c);
                     if (dCost < 0 && st.can_swap_blocks(mv.a, mv.b, mv.c)) {
@@ -479,6 +514,7 @@ void repair_cost_descent(State& st, XorShift64& rng, const std::vector<Move>& al
             } else {
                 int block_trials = 40000;
                 for (int tr = 0; tr < block_trials; ++tr) {
+                    if (timed_out()) return false;
                     int a = 0, b = 0, c = 0;
                     sample_move(n, rng, a, b, c);
                     i64 dCost = st.delta_cost_swap_blocks(a, b, c);
@@ -494,15 +530,13 @@ void repair_cost_descent(State& st, XorShift64& rng, const std::vector<Move>& al
         }
         if (!improved) break;
     }
+    return true;
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-    auto t_start = std::chrono::steady_clock::now();
-    auto elapsed_sec = [&]() -> double {
-        return std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
-    };
+    Deadline dl;
 
     FastScanner sc;
     Instance inst;
@@ -555,6 +589,7 @@ int main(int argc, char** argv) {
     }
     inst.l_bound = inst.l_orig;
     inst.r_bound = inst.r_orig;
+    double t_parse_ms = dl.elapsed_ms();
 
     // Topological order via Kahn's algorithm.
     std::vector<int> rem_indeg = inst.indeg;
@@ -639,6 +674,7 @@ int main(int argc, char** argv) {
     }
 
     State st(inst, std::move(init_p));
+    double t_edf_ms = dl.elapsed_ms();
 
 #ifdef TEST_DELTAS
     int num_moves_d = (argc >= 2) ? std::atoi(argv[1]) : 1000000;
@@ -653,10 +689,39 @@ int main(int argc, char** argv) {
 
     XorShift64 rng(88172645463325252ULL);
 
-    // Budget repair: exhaustive block swaps + random perturbations until Cost <= B or 2.5 s.
+    auto full_verify = [&](const std::vector<int>& perm, i64& out_cost, i64& out_g_m, i64& out_e_m) -> bool {
+        if (!State::validate_perm_from_scratch(inst, perm)) return false;
+        i64 t = inst.l0;
+        out_cost = 0;
+        out_g_m = 0;
+        out_e_m = 0;
+        for (int k = 0; k < n; ++k) {
+            int u = perm[k];
+            out_cost += inst.pin_val[u] * t + inst.pout_val[u] * inst.o_val[u];
+            t += inst.o_val[u];
+            if (k + 1 < n) {
+                int v = perm[k + 1];
+                out_g_m += inst.s_m[u * n + v];
+                out_e_m += inst.r_m[u * n + v];
+            }
+        }
+        return out_cost <= inst.b_lim;
+    };
+
+    std::vector<int> best_valid_p;
+    bool has_best_valid = false;
+    {
+        i64 c0 = 0, g0 = 0, e0 = 0;
+        if (full_verify(st.p, c0, g0, e0)) {
+            best_valid_p = st.p;
+            has_best_valid = true;
+        }
+    }
+
+    // Budget repair: end by 1500 ms if Cost <= B, else continue until 3500 ms max.
     bool repair_needed = (st.cost > inst.b_lim);
     bool repaired = false;
-    if (repair_needed && n >= 2) {
+    if (repair_needed && n >= 2 && !dl.safety_hit()) {
         std::vector<Move> all_moves;
         if (n <= 60) {
             for (int a = 0; a < n - 1; ++a) {
@@ -668,37 +733,54 @@ int main(int argc, char** argv) {
             }
         }
         State best_rep = st;
-        repair_cost_descent(st, rng, all_moves);
+        repair_cost_descent(st, rng, all_moves, dl, Deadline::REPAIR_SOFT_MS);
         if (st.cost < best_rep.cost) best_rep = st;
 
-        while (best_rep.cost > inst.b_lim && elapsed_sec() < 2.5) {
-            st = best_rep;
-            int pert_moves = 2 + static_cast<int>(rng.next_u32() % std::max(1, std::min(12, n)));
-            int applied = 0;
-            for (int tr = 0; tr < pert_moves * 8 && applied < pert_moves; ++tr) {
-                int a = static_cast<int>(rng.next_u32() % (n - 1));
-                int c = a + 1 + static_cast<int>(rng.next_u32() % (n - 1 - a));
-                int b = a + static_cast<int>(rng.next_u32() % (c - a));
-                if (st.can_swap_blocks(a, b, c)) {
-                    i64 dCost = st.delta_cost_swap_blocks(a, b, c);
-                    i64 dG = 0, dE = 0;
-                    st.delta_ge_swap_blocks(a, b, c, dG, dE);
-                    st.apply_swap_blocks(a, b, c, dCost, dG, dE);
-                    ++applied;
+        auto run_restarts = [&](double limit_ms) {
+            while (best_rep.cost > inst.b_lim && !dl.past(limit_ms) && !dl.safety_hit()) {
+                st = best_rep;
+                int pert_moves = 2 + static_cast<int>(rng.next_u32() % std::max(1, std::min(12, n)));
+                int applied = 0;
+                for (int tr = 0; tr < pert_moves * 8 && applied < pert_moves; ++tr) {
+                    if (dl.past(limit_ms) || dl.safety_hit()) break;
+                    int a = static_cast<int>(rng.next_u32() % (n - 1));
+                    int c = a + 1 + static_cast<int>(rng.next_u32() % (n - 1 - a));
+                    int b = a + static_cast<int>(rng.next_u32() % (c - a));
+                    if (st.can_swap_blocks(a, b, c)) {
+                        i64 dCost = st.delta_cost_swap_blocks(a, b, c);
+                        i64 dG = 0, dE = 0;
+                        st.delta_ge_swap_blocks(a, b, c, dG, dE);
+                        st.apply_swap_blocks(a, b, c, dCost, dG, dE);
+                        ++applied;
+                    }
+                }
+                repair_cost_descent(st, rng, all_moves, dl, limit_ms);
+                if (st.cost < best_rep.cost) {
+                    best_rep = st;
                 }
             }
-            repair_cost_descent(st, rng, all_moves);
-            if (st.cost < best_rep.cost) {
-                best_rep = st;
-            }
+        };
+
+        run_restarts(Deadline::REPAIR_SOFT_MS);
+        if (best_rep.cost > inst.b_lim && !dl.safety_hit()) {
+            run_restarts(Deadline::REPAIR_HARD_MS);
         }
+
         st = std::move(best_rep);
         st.recompute_all();
         repaired = (st.cost <= inst.b_lim);
+        if (repaired) {
+            i64 cr = 0, gr = 0, er = 0;
+            if (full_verify(st.p, cr, gr, er)) {
+                best_valid_p = st.p;
+                has_best_valid = true;
+            }
+        }
     }
+    double t_repair_ms = dl.elapsed_ms();
 
     // Save EDF-repaired order as fallback before hill climbing.
-    std::vector<int> fallback_p = st.p;
+    std::vector<int> fallback_p = has_best_valid ? best_valid_p : st.p;
 
     // Hill climbing on the real objective: obj = log(Q+G) - Cost/B - 0.002*E.
     double init_obj = eval_obj(inst, st.cost, st.g_m, st.e_m);
@@ -711,10 +793,10 @@ int main(int argc, char** argv) {
     uint64_t mv_feas[3] = {0, 0, 0};
     uint64_t mv_acc[3] = {0, 0, 0};
 
-    if (st.cost <= inst.b_lim && n >= 2) {
+    if (st.cost <= inst.b_lim && n >= 2 && !dl.past(Deadline::SEARCH_MS) && !dl.safety_hit()) {
         while (true) {
-            if ((hc_iters & 511ULL) == 0) {
-                if (elapsed_sec() >= HC_TIME_SEC) break;
+            if ((hc_iters & 63ULL) == 0) {
+                if (dl.past(Deadline::SEARCH_MS) || dl.safety_hit()) break;
             }
             ++hc_iters;
 
@@ -742,27 +824,9 @@ int main(int argc, char** argv) {
             }
         }
     }
+    double t_hc_ms = dl.elapsed_ms();
 
     // Final from-scratch self-check: permutation, precedence, windows, and Cost <= B.
-    auto full_verify = [&](const std::vector<int>& perm, i64& out_cost, i64& out_g_m, i64& out_e_m) -> bool {
-        if (!State::validate_perm_from_scratch(inst, perm)) return false;
-        i64 t = inst.l0;
-        out_cost = 0;
-        out_g_m = 0;
-        out_e_m = 0;
-        for (int k = 0; k < n; ++k) {
-            int u = perm[k];
-            out_cost += inst.pin_val[u] * t + inst.pout_val[u] * inst.o_val[u];
-            t += inst.o_val[u];
-            if (k + 1 < n) {
-                int v = perm[k + 1];
-                out_g_m += inst.s_m[u * n + v];
-                out_e_m += inst.r_m[u * n + v];
-            }
-        }
-        return out_cost <= inst.b_lim;
-    };
-
     i64 final_cost = 0, final_g_m = 0, final_e_m = 0;
     const char* fallback_used = "NONE";
     if (!full_verify(st.p, final_cost, final_g_m, final_e_m)) {
@@ -774,7 +838,6 @@ int main(int argc, char** argv) {
             final_e_m = fb_e_m;
             fallback_used = "EDF_REPAIRED";
         } else {
-            // Keep EDF-repaired fallback order if even it exceeded B.
             st.p = fallback_p;
             final_cost = fb_cost;
             final_g_m = fb_g_m;
@@ -782,6 +845,7 @@ int main(int argc, char** argv) {
             fallback_used = "EDF_REPAIRED_OVER_B";
         }
     }
+    double t_verify_ms = dl.elapsed_ms();
 
 #ifdef DEBUG
     double final_obj = eval_obj(inst, final_cost, final_g_m, final_e_m);
@@ -795,8 +859,9 @@ int main(int argc, char** argv) {
             scratch_pts = 100.0L * frac * std::expl(-cr) * std::expl(-0.002L * ev);
         }
     }
-    double total_sec = elapsed_sec();
-    double time_ms = total_sec * 1000.0;
+    double t_print_ms = dl.elapsed_ms();
+    double total_sec = t_print_ms / 1000.0;
+    double time_ms = t_print_ms;
     double ips = (total_sec > 1e-9) ? (static_cast<double>(hc_iters) / total_sec) : 0.0;
 
     if (repair_needed) {
@@ -807,6 +872,12 @@ int main(int argc, char** argv) {
               << " Cost=" << final_cost
               << " B=" << inst.b_lim
               << " time_ms=" << std::setprecision(2) << time_ms
+              << " ts[parse=" << t_parse_ms
+              << " edf=" << t_edf_ms
+              << " rep=" << t_repair_ms
+              << " hc=" << t_hc_ms
+              << " ver=" << t_verify_ms
+              << " prn=" << t_print_ms << "]"
               << " iters=" << hc_iters
               << " ips=" << std::setprecision(0) << ips
               << " accepted=" << hc_accepted
@@ -820,6 +891,11 @@ int main(int argc, char** argv) {
               << " score=" << scratch_pts
               << " " << (final_cost <= inst.b_lim ? "OK" : "OVER BUDGET") << "\n";
 #else
+    (void)t_parse_ms;
+    (void)t_edf_ms;
+    (void)t_repair_ms;
+    (void)t_hc_ms;
+    (void)t_verify_ms;
     (void)repaired;
     (void)repair_needed;
     (void)init_obj;

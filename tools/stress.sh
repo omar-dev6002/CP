@@ -27,7 +27,7 @@ elif [[ ! -f "$SCORER_BIN" || "$ROOT_DIR/tools/my_scorer.cpp" -nt "$SCORER_BIN" 
     g++ -O2 -std=c++17 $STATIC_FLAG "$ROOT_DIR/tools/my_scorer.cpp" -o "$SCORER_BIN"
 fi
 
-g++ -O2 -std=c++17 $STATIC_FLAG -DHC_TIME_SEC=0.02 "$ROOT_DIR/src/solve.cpp" -o "$SOLVER_BIN"
+g++ -O2 -std=c++17 $STATIC_FLAG -DHC_DEADLINE_MS=20.0 "$ROOT_DIR/src/solve.cpp" -o "$SOLVER_BIN"
 g++ -O2 -std=c++17 $STATIC_FLAG "$ROOT_DIR/tools/brute.cpp" -o "$BRUTE_BIN"
 
 TMP_DIR="$ROOT_DIR/.stress_tmp"
