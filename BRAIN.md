@@ -27,6 +27,7 @@
 - Assumptions: `maxvals` uses `N=30, 150, 500` (`O=50000, pin=pout=10000, L0=200000`, `slack=2.0`) for a uniform `9 x 3 x 6 = 162` grid in `data/suite/`, plus `27` `tightB{100,101,105}` instances (`seeds 0-1` train, `seed 2` val). Total: `99` train, `90` val. `bench.sh` and `bench_fast.sh` accept optional `[tag] [data_dir] [solver_cpp]` so experiments stay in `src/exp_*.cpp` without touching `src/solve.cpp`.
 - Parse `N, L0, B, O, pin, pout` as exact `int64`; parse `Q, S, R` as `int64` x1000.
 - Keep `src/solve.cpp` single-file C++17 with `fread` fast input and no file I/O; debug output gated behind `-DDEBUG`.
+- `submit.cpp = solve.cpp with debug/test/env code removed; regenerate with the procedure in this prompt after every promotion.`
 - Official scorer pending; `my_scorer` verified on samples and updated for integer `L0, B, O, pin, pout`.
 - Windows Git Bash builds use `-static` in `bench.sh` and `stress.sh` to avoid MSYS2/MinGW64 DLL mismatches.
 - Hill-climbing objective: `log(Q+G) - Cost/B - 0.002*E`.
