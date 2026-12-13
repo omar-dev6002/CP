@@ -34,13 +34,11 @@
 
 ## Status
 - **Done**:
-  - Phase 0–4a & Stage 0–2: scaffold, `189`-instance grid (`99` train, `90` val), `exp_fast.cpp` (`7.64–10.02M` ips), `exp_sa.cpp` (`train_fast=38.348063`, `val=40.578760`, `90/90` valid).
-  - Stage 3 diagnostics:
-    - 10x test (`6` `n500` train): `1x=44.842292 -> 10x=45.616470` (`+0.774178`), showing N=500 has not plateaued and benefits from higher throughput / slower cooling freeze.
-    - Multi-start (`66` `train` `n150+n500`): `K=1` (`39.284364`) > `K=2` (`39.272375`) > `K=3` (`39.148305`); kept `K=1`.
-    - Per-family factors: `exp(-Cost/B)` (`0.3679–0.7309`) limits every family except `risk-heavy`, where `(Q+G)/U` (`0.3186`) is lowest due to small `S`.
-- **In progress**:
-  - Stage 4: light tuning of `SA_TARGET_ACC`, `SA_T1_RATIO`, `SA_RHO_END`, `SA_MOVE_MIX`.
+  - Phase 0–4a & Stage 0–4: scaffold, `189`-instance grid (`99` train, `90` val), `exp_fast.cpp` (`7.64–10.02M` ips), `exp_sa.cpp` (`train_fast=38.348063`, `val=40.578760`, `90/90` valid), Stage 3 diagnostics, Stage 4 tuning.
+  - Promoted `exp_t1_1e2` to `src/solve.cpp` and `src/best_40.703823.cpp` (`val=40.703823`, `90/90`; `train=39.179885`, `99/99`; `old20=33.467999`, `20/20`; `stress=0/502` invalid, `0.999976`; `timing_audit=80/80` valid, `max_internal=4150.97 ms`; `TEST_DELTAS`/`TEST_FEAS=0` mismatches; `-Wall -Wextra=0` warnings; UB-trap `10/10` valid).
+  - Report written to `REPORT_MORNING.md`.
+- **Next**:
+  - Run `-fsanitize=address,undefined` on Linux/WSL and verify against official `local_scorer.cpp` when available.
 
 ## Experiments
 | Name | Change | Train Avg | Val Avg | Valid | Notes |
