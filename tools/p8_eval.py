@@ -23,20 +23,52 @@ REAL_LIKE = {
 }
 
 
+def run_cmd_killable(cmd, stdin_bytes=None, env=None, timeout_s=15.0):
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE if stdin_bytes is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    try:
+        out, err = proc.communicate(input=stdin_bytes, timeout=timeout_s)
+        return proc.returncode, out, err, False
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, err = proc.communicate()
+        return -1, out, err, True
+
+
 def eval_single(args):
     exe, scorer, path, split, ts, seed, tag, idx = args
     env = dict(os.environ, TIME_SCALE=str(ts))
     raw = open(path, "rb").read()
-    r = subprocess.run([exe, "--seed", str(seed)], input=raw, capture_output=True, env=env, timeout=45)
+    # Retry up to 2 times on a transient OS stall, always killing timed-out children.
+    rc, out, _, timed_out = -1, b"", b"", False
+    for attempt in range(3):
+        rc, out, _, timed_out = run_cmd_killable(
+            [exe, "--seed", str(seed)], stdin_bytes=raw, env=env, timeout_s=15.0
+        )
+        if not timed_out:
+            break
+        print(
+            f"[WARN] timeout attempt {attempt + 1} on {exe} {os.path.basename(path)} ts={ts} seed={seed}",
+            file=sys.stderr,
+            flush=True,
+        )
+    if timed_out:
+        raise TimeoutError(f"{exe} timed out on {path} ts={ts} seed={seed} after 3 attempts")
     tmp = f"{path}.{tag}_{idx}.tmp"
     with open(tmp, "wb") as f:
-        f.write(r.stdout)
-    sc = subprocess.run([scorer, path, tmp], capture_output=True, text=True).stdout.strip()
+        f.write(out)
+    sc_rc, sc_out, _, sc_to = run_cmd_killable([scorer, path, tmp], timeout_s=15.0)
+    sc = sc_out.decode(errors="replace").strip() if not sc_to and sc_rc == 0 else ""
     try:
         os.remove(tmp)
     except OSError:
         pass
-    valid = ("VALID" in sc and "INVALID" not in sc and r.returncode == 0)
+    valid = ("VALID" in sc and "INVALID" not in sc and rc == 0)
     mp = re.search(r"points=([0-9.eE+-]+)", sc)
     pts = float(mp.group(1)) if (valid and mp) else 0.0
     base = os.path.basename(path)
@@ -123,7 +155,7 @@ def main():
         exes = []
         for nm, cpp in specs:
             ex = f"icpc-routing/src/.ilv_{nm}.exe"
-            subprocess.run(["g++", "-O2", "-std=c++17", "-Wall", "-Wextra", cpp, "-o", ex], check=True)
+            subprocess.run(["g++", "-O2", "-std=c++17", "-static", "-Wall", "-Wextra", cpp, "-o", ex], check=True)
             exes.append((nm, ex))
 
         splits = [("val", "icpc-routing/data/val")]
@@ -181,7 +213,7 @@ def main():
 
     exe = f"icpc-routing/src/.{tag}.exe"
     scorer = "icpc-routing/tools/my_scorer.exe"
-    subprocess.run(["g++", "-O2", "-std=c++17", "-Wall", "-Wextra", src_cpp, "-o", exe], check=True)
+    subprocess.run(["g++", "-O2", "-std=c++17", "-static", "-Wall", "-Wextra", src_cpp, "-o", exe], check=True)
 
     tasks = []
     idx = 0
