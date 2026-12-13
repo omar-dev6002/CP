@@ -57,6 +57,9 @@
       - `exp_p11_combo`: `VAL 1.0 = +0.0640±0.0185`, `VAL 0.5 = +0.0962±0.0187`, `TRAIN 0.5 = +0.0838±0.0178`, but `197/198` valid on `TRAIN 1.0` (`tightB100_n30_s0` repair timeout under 4-worker load).
       - `exp_p11_combo48`: `100%` valid, `VAL 1.0 = +0.0336±0.0152` (`< +0.06`), `VAL 0.5 = +0.0603±0.0149`, `TRAIN 1.0 = +0.0511±0.0160`, `TRAIN 0.5 = +0.0235±0.0130`.
       - `exp_p11_mix`: `100%` valid (`756/756`), `VAL 1.0 = +0.1230±0.0256` (`REAL_LIKE +0.0989`), `VAL 0.5 = +0.1658±0.0298` (`REAL_LIKE +0.1256`), `TRAIN 1.0 = +0.1366±0.0234` (`REAL_LIKE +0.1208`), `TRAIN 0.5 = +0.1328±0.0224` (`REAL_LIKE +0.1075`), but failed the Phase 11A `tightB >= -0.05` guard (`VAL 1.0` `tightB100 = -0.1525±0.2496`). None promoted.
+  - Phase 11B (`REPORT_PHASE11B.md`):
+    - Planted-optimum benchmark (`tools/gen_planted.py`, `243` instances: `N={30,150,500}` x `3` densities x `3` widths x `3` `B` factors x `3` seeds; `243/243` `validate_input.py` OK, `243/243` `my_scorer` VALID on `H`, max `|pts-opt|=0.000000497`).
+    - `src/solve.cpp` achieved `243/243` valid at both `TS=1.0` (`mean=0.999945`, `min=0.991441`, `0/81 <0.99`) and `TS=0.5` (`mean=0.999374`, `min=0.964318`, `2/81 <0.99`: `n500_low_w100_B150` `0.977028` and `n500_low_w100_B105` `0.987939`). All `162/162` `N=30,150` instances hit `1.000000`. Gap is broken planted pairs (`pair_share=0.9806–0.9893`) on `N=500` sparse-DAG + wide-window + high-`B` instances.
 - **Next**:
   - Run [EXPERIMENT_JUDGE.md](EXPERIMENT_JUDGE.md) on Codeforces Custom Invocation to measure judge `w`, `c`, `it`, `ips`, and reported CF time.
   - Pre-SA Cost margin warmup + Cost-weighted candidate moves on `tightB`/`tight`/`wide-intervals`.

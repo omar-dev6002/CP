@@ -8,3 +8,4 @@ data/oracle1/*.copt
 data/oracle2/*.in
 data/oracle2/*.hid
 data/oracle2/*.copt
+data/planted/
