@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -12,6 +13,27 @@
 
 #ifndef HC_DEADLINE_MS
 #define HC_DEADLINE_MS 4150.0
+#endif
+
+#ifndef SA_TARGET_ACC
+#define SA_TARGET_ACC 0.4
+#endif
+
+#ifndef SA_T1_RATIO
+#define SA_T1_RATIO 1e-2
+#endif
+
+#ifndef SA_RHO_START
+#define SA_RHO_START 2.0
+#endif
+
+#ifndef SA_RHO_END
+#define SA_RHO_END 200.0
+#endif
+
+// MOVE_MIX: 0=(70/15/15), 1=(60/20/20), 2=(80/10/10)
+#ifndef SA_MOVE_MIX
+#define SA_MOVE_MIX 0
 #endif
 
 namespace {
@@ -55,14 +77,14 @@ struct Deadline {
 struct XorShift64 {
     uint64_t state;
     explicit XorShift64(uint64_t s = 88172645463325252ULL) : state(s ? s : 88172645463325252ULL) {}
-    uint64_t next_u64() {
+    inline uint64_t next_u64() {
         uint64_t x = state;
         x ^= x << 13;
         x ^= x >> 7;
         x ^= x << 17;
         return state = x;
     }
-    uint32_t next_u32() { return static_cast<uint32_t>(next_u64() >> 32); }
+    inline uint32_t next_u32() { return static_cast<uint32_t>(next_u64() >> 32); }
 };
 
 class FastScanner {
@@ -149,17 +171,25 @@ private:
     int len_ = 0;
 };
 
+struct SR {
+    int32_t s;
+    int32_t r;
+};
+
 struct Instance {
     int n = 0;
+    int words = 0;
     i64 l0 = 0;
     i64 b_lim = 0;
     i64 q_sum_m = 0;
     std::vector<i64> q_m, o_val, pin_val, pout_val;
-    std::vector<i64> s_m, r_m;
+    std::vector<SR> sr;
     std::vector<std::vector<int>> adj;
     std::vector<int> indeg;
     std::vector<int> l_orig, r_orig;
     std::vector<int> l_bound, r_bound;
+    std::vector<std::array<uint64_t, 8>> anc, desc;
+    std::vector<std::vector<int>> top_succ;
 };
 
 struct State {
@@ -168,18 +198,27 @@ struct State {
     std::vector<int> pos;
     std::vector<i64> prefO;
     std::vector<i64> prefW;
+    std::vector<int> zeroL;
+    std::vector<int> zeroR;
+    std::vector<std::vector<int>> stL;
+    std::vector<std::vector<int>> stR;
+    std::vector<std::array<uint64_t, 8>> prefMask;
     i64 cost = 0;
     i64 g_m = 0;
     i64 e_m = 0;
-    i64 max_t = 0;
-    i64 max_term = 0;
 
+    State() = default;
     State(const Instance& ins, std::vector<int> init_p)
         : inst(&ins),
           p(std::move(init_p)),
           pos(ins.n),
           prefO(ins.n + 1, 0),
-          prefW(ins.n + 1, 0) {
+          prefW(ins.n + 1, 0),
+          zeroL(ins.n + 1, 0),
+          zeroR(ins.n + 1, 0),
+          stL(5, std::vector<int>(ins.n, 0)),
+          stR(5, std::vector<int>(ins.n, 0)),
+          prefMask(ins.n + 1) {
         recompute_all();
     }
 
@@ -187,29 +226,44 @@ struct State {
         int n = inst->n;
         prefO[0] = 0;
         prefW[0] = 0;
+        zeroL[0] = 0;
+        zeroR[0] = 0;
+        prefMask[0].fill(0ULL);
         i64 t = inst->l0;
         cost = 0;
         g_m = 0;
         e_m = 0;
-        max_t = t;
-        max_term = 0;
 
         for (int k = 0; k < n; ++k) {
             int u = p[k];
             pos[u] = k;
             prefO[k + 1] = prefO[k] + inst->o_val[u];
             prefW[k + 1] = prefW[k] + inst->pin_val[u];
+            int ls = k - inst->l_bound[u];
+            int rs = inst->r_bound[u] - k;
+            zeroL[k + 1] = zeroL[k] + (ls == 0);
+            zeroR[k + 1] = zeroR[k] + (rs == 0);
+            stL[0][k] = ls;
+            stR[0][k] = rs;
+            prefMask[k + 1] = prefMask[k];
+            prefMask[k + 1][u >> 6] |= (1ULL << (u & 63));
 
-            if (t > max_t) max_t = t;
-            i64 term = inst->pin_val[u] * t + inst->pout_val[u] * inst->o_val[u];
-            if (term > max_term) max_term = term;
-            cost += term;
+            cost += inst->pin_val[u] * t + inst->pout_val[u] * inst->o_val[u];
             t += inst->o_val[u];
 
             if (k + 1 < n) {
                 int v = p[k + 1];
-                g_m += inst->s_m[u * n + v];
-                e_m += inst->r_m[u * n + v];
+                const SR& cell = inst->sr[u * n + v];
+                g_m += cell.s;
+                e_m += cell.r;
+            }
+        }
+        for (int j = 1; j < 5; ++j) {
+            int span = 1 << j;
+            int half = span >> 1;
+            for (int i = 0; i + span <= n; ++i) {
+                stL[j][i] = std::min(stL[j - 1][i], stL[j - 1][i + half]);
+                stR[j][i] = std::min(stR[j - 1][i], stR[j - 1][i + half]);
             }
         }
     }
@@ -231,12 +285,7 @@ struct State {
         return true;
     }
 
-    bool is_feasible_full() const {
-        return validate_perm_from_scratch(*inst, p);
-    }
-
-    // Swapping adjacent blocks A=[a..b], B=[b+1..c], 0 <= a <= b < c < n.
-    i64 delta_cost_swap_blocks(int a, int b, int c) const {
+    inline i64 delta_cost_swap_blocks(int a, int b, int c) const {
         i64 oA = prefO[b + 1] - prefO[a];
         i64 wA = prefW[b + 1] - prefW[a];
         i64 oB = prefO[c + 1] - prefO[b + 1];
@@ -244,86 +293,241 @@ struct State {
         return oB * wA - oA * wB;
     }
 
-    void delta_ge_swap_blocks(int a, int b, int c, i64& dG, i64& dE) const {
+    inline void delta_ge_swap_blocks(int a, int b, int c, i64& dG, i64& dE) const {
         int n = inst->n;
+        const SR* sr = inst->sr.data();
         dG = 0;
         dE = 0;
+        int pa = p[a], pb = p[b], pb1 = p[b + 1], pc = p[c];
         if (a > 0) {
-            int u = p[a - 1], v = p[a];
-            dG -= inst->s_m[u * n + v];
-            dE -= inst->r_m[u * n + v];
+            int pm = p[a - 1];
+            const SR& old1 = sr[pm * n + pa];
+            const SR& new1 = sr[pm * n + pb1];
+            dG += new1.s - old1.s;
+            dE += new1.r - old1.r;
         }
         {
-            int u = p[b], v = p[b + 1];
-            dG -= inst->s_m[u * n + v];
-            dE -= inst->r_m[u * n + v];
+            const SR& old2 = sr[pb * n + pb1];
+            const SR& new2 = sr[pc * n + pa];
+            dG += new2.s - old2.s;
+            dE += new2.r - old2.r;
         }
         if (c + 1 < n) {
-            int u = p[c], v = p[c + 1];
-            dG -= inst->s_m[u * n + v];
-            dE -= inst->r_m[u * n + v];
-        }
-        if (a > 0) {
-            int u = p[a - 1], v = p[b + 1];
-            dG += inst->s_m[u * n + v];
-            dE += inst->r_m[u * n + v];
-        }
-        {
-            int u = p[c], v = p[a];
-            dG += inst->s_m[u * n + v];
-            dE += inst->r_m[u * n + v];
-        }
-        if (c + 1 < n) {
-            int u = p[b], v = p[c + 1];
-            dG += inst->s_m[u * n + v];
-            dE += inst->r_m[u * n + v];
+            int pn = p[c + 1];
+            const SR& old3 = sr[pc * n + pn];
+            const SR& new3 = sr[pb * n + pn];
+            dG += new3.s - old3.s;
+            dE += new3.r - old3.r;
         }
     }
 
-    bool can_swap_blocks(int a, int b, int c) const {
+    inline bool can_swap_blocks_window(int a, int b, int c) const {
+        if (zeroR[b + 1] - zeroR[a] > 0) return false;
+        if (zeroL[c + 1] - zeroL[b + 1] > 0) return false;
         int lenA = b - a + 1;
         int lenB = c - b;
-        for (int idx = a; idx <= b; ++idx) {
-            int u = p[idx];
-            int new_pos = idx + lenB;
-            if (new_pos < inst->l_bound[u] || new_pos > inst->r_bound[u]) {
-                return false;
+        if (lenB > 1) {
+            if (lenA <= 31) {
+                int j = 31 - __builtin_clz(static_cast<unsigned>(lenA));
+                int minR = std::min(stR[j][a], stR[j][b - (1 << j) + 1]);
+                if (minR < lenB) return false;
+            } else {
+                for (int idx = a; idx <= b; ++idx) {
+                    if (stR[0][idx] < lenB) return false;
+                }
             }
         }
-        for (int idx = b + 1; idx <= c; ++idx) {
-            int v = p[idx];
-            int new_pos = idx - lenA;
-            if (new_pos < inst->l_bound[v] || new_pos > inst->r_bound[v]) {
-                return false;
-            }
-        }
-        for (int idx = a; idx <= b; ++idx) {
-            int u = p[idx];
-            for (int v : inst->adj[u]) {
-                if (pos[v] >= b + 1 && pos[v] <= c) {
-                    return false;
+        if (lenA > 1) {
+            if (lenB <= 31) {
+                int j = 31 - __builtin_clz(static_cast<unsigned>(lenB));
+                int minL = std::min(stL[j][b + 1], stL[j][c - (1 << j) + 1]);
+                if (minL < lenA) return false;
+            } else {
+                for (int idx = b + 1; idx <= c; ++idx) {
+                    if (stL[0][idx] < lenA) return false;
                 }
             }
         }
         return true;
     }
 
-    void apply_swap_blocks(int a, int b, int c, i64 dCost, i64 dG, i64 dE) {
-        std::rotate(p.begin() + a, p.begin() + (b + 1), p.begin() + (c + 1));
+    inline bool can_swap_blocks_dag(int a, int b, int c) const {
+        int lenA = b - a + 1;
+        int lenB = c - b;
+        if (lenA == 1 && lenB == 1) {
+            int u = p[a], v = p[c];
+            return ((inst->desc[u][v >> 6] >> (v & 63)) & 1ULL) == 0;
+        }
+        if (lenA * lenB <= 12) {
+            for (int i = a; i <= b; ++i) {
+                const auto& du = inst->desc[p[i]];
+                for (int j = b + 1; j <= c; ++j) {
+                    int v = p[j];
+                    if ((du[v >> 6] >> (v & 63)) & 1ULL) return false;
+                }
+            }
+            return true;
+        }
+        int W = inst->words;
+        if (lenA <= lenB) {
+            uint64_t bmask[8];
+            const auto& pm_c = prefMask[c + 1];
+            const auto& pm_b = prefMask[b + 1];
+            for (int w = 0; w < W; ++w) bmask[w] = pm_c[w] ^ pm_b[w];
+            for (int i = a; i <= b; ++i) {
+                const auto& du = inst->desc[p[i]];
+                for (int w = 0; w < W; ++w) {
+                    if (du[w] & bmask[w]) return false;
+                }
+            }
+        } else {
+            uint64_t amask[8];
+            const auto& pm_b = prefMask[b + 1];
+            const auto& pm_a = prefMask[a];
+            for (int w = 0; w < W; ++w) amask[w] = pm_b[w] ^ pm_a[w];
+            for (int j = b + 1; j <= c; ++j) {
+                const auto& av = inst->anc[p[j]];
+                for (int w = 0; w < W; ++w) {
+                    if (av[w] & amask[w]) return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    inline bool can_swap_blocks(int a, int b, int c) const {
+        return can_swap_blocks_window(a, b, c) && can_swap_blocks_dag(a, b, c);
+    }
+
+    void update_range(int a, int c) {
+        int n = inst->n;
+        int old_zl_c1 = zeroL[c + 1];
+        int old_zr_c1 = zeroR[c + 1];
         for (int k = a; k <= c; ++k) {
             int u = p[k];
             pos[u] = k;
             prefO[k + 1] = prefO[k] + inst->o_val[u];
             prefW[k + 1] = prefW[k] + inst->pin_val[u];
+            int ls = k - inst->l_bound[u];
+            int rs = inst->r_bound[u] - k;
+            zeroL[k + 1] = zeroL[k] + (ls == 0);
+            zeroR[k + 1] = zeroR[k] + (rs == 0);
+            stL[0][k] = ls;
+            stR[0][k] = rs;
+            prefMask[k + 1] = prefMask[k];
+            prefMask[k + 1][u >> 6] |= (1ULL << (u & 63));
         }
+        int dzl = zeroL[c + 1] - old_zl_c1;
+        int dzr = zeroR[c + 1] - old_zr_c1;
+        if (dzl != 0) for (int k = c + 2; k <= n; ++k) zeroL[k] += dzl;
+        if (dzr != 0) for (int k = c + 2; k <= n; ++k) zeroR[k] += dzr;
+        for (int j = 1; j < 5; ++j) {
+            int span = 1 << j;
+            int half = span >> 1;
+            int lo = std::max(0, a - span + 1);
+            int hi = std::min(n - span, c);
+            for (int i = lo; i <= hi; ++i) {
+                stL[j][i] = std::min(stL[j - 1][i], stL[j - 1][i + half]);
+                stR[j][i] = std::min(stR[j - 1][i], stR[j - 1][i + half]);
+            }
+        }
+    }
+
+    void apply_swap_blocks(int a, int b, int c, i64 dCost, i64 dG, i64 dE) {
+        std::rotate(p.begin() + a, p.begin() + (b + 1), p.begin() + (c + 1));
+        update_range(a, c);
+        cost += dCost;
+        g_m += dG;
+        e_m += dE;
+    }
+
+    // Swap two agents at positions 0 <= i < j < n.
+    inline bool can_swap_two(int i, int j) const {
+        if (j == i + 1) return can_swap_blocks(i, i, j);
+        int u = p[i], v = p[j];
+        if (j > inst->r_bound[u] || i < inst->l_bound[v]) return false;
+        if ((inst->desc[u][v >> 6] >> (v & 63)) & 1ULL) return false;
+        if (j - i <= 6) {
+            const auto& du = inst->desc[u];
+            const auto& av = inst->anc[v];
+            for (int k = i + 1; k < j; ++k) {
+                int m = p[k];
+                if (((du[m >> 6] >> (m & 63)) | (av[m >> 6] >> (m & 63))) & 1ULL) return false;
+            }
+            return true;
+        }
+        int W = inst->words;
+        const auto& du = inst->desc[u];
+        const auto& av = inst->anc[v];
+        const auto& pm_j = prefMask[j];
+        const auto& pm_i1 = prefMask[i + 1];
+        for (int w = 0; w < W; ++w) {
+            uint64_t mid = pm_j[w] ^ pm_i1[w];
+            if ((du[w] | av[w]) & mid) return false;
+        }
+        return true;
+    }
+
+    inline i64 delta_cost_swap_two(int i, int j) const {
+        if (j == i + 1) return delta_cost_swap_blocks(i, i, j);
+        int u = p[i], v = p[j];
+        i64 oM = prefO[j] - prefO[i + 1];
+        i64 wM = prefW[j] - prefW[i + 1];
+        i64 ou = inst->o_val[u], pu = inst->pin_val[u];
+        i64 ov = inst->o_val[v], pv = inst->pin_val[v];
+        return oM * (pu - pv) + wM * (ov - ou) + ov * pu - ou * pv;
+    }
+
+    inline void delta_ge_swap_two(int i, int j, i64& dG, i64& dE) const {
+        if (j == i + 1) {
+            delta_ge_swap_blocks(i, i, j, dG, dE);
+            return;
+        }
+        int n = inst->n;
+        const SR* sr = inst->sr.data();
+        int u = p[i], v = p[j];
+        dG = 0;
+        dE = 0;
+        if (i > 0) {
+            int pm = p[i - 1];
+            const SR& old1 = sr[pm * n + u];
+            const SR& new1 = sr[pm * n + v];
+            dG += new1.s - old1.s;
+            dE += new1.r - old1.r;
+        }
+        {
+            int pi1 = p[i + 1];
+            const SR& old2 = sr[u * n + pi1];
+            const SR& new2 = sr[v * n + pi1];
+            dG += new2.s - old2.s;
+            dE += new2.r - old2.r;
+        }
+        {
+            int pj1 = p[j - 1];
+            const SR& old3 = sr[pj1 * n + v];
+            const SR& new3 = sr[pj1 * n + u];
+            dG += new3.s - old3.s;
+            dE += new3.r - old3.r;
+        }
+        if (j + 1 < n) {
+            int pn = p[j + 1];
+            const SR& old4 = sr[v * n + pn];
+            const SR& new4 = sr[u * n + pn];
+            dG += new4.s - old4.s;
+            dE += new4.r - old4.r;
+        }
+    }
+
+    void apply_swap_two(int i, int j, i64 dCost, i64 dG, i64 dE) {
+        std::swap(p[i], p[j]);
+        update_range(i, j);
         cost += dCost;
         g_m += dG;
         e_m += dE;
     }
 };
 
-// Sample (a, lenA, lenB): 70% in [1..3], 30% in [1..20], a uniform in valid range.
-inline void sample_move(int n, XorShift64& rng, int& a, int& b, int& c) {
+inline void sample_block_move(int n, XorShift64& rng, int& a, int& b, int& c) {
     int max_len = n - 1;
     int limA = (rng.next_u32() % 10 < 7) ? std::min(3, max_len) : std::min(20, max_len);
     int lenA = 1 + static_cast<int>(rng.next_u32() % limA);
@@ -336,12 +540,47 @@ inline void sample_move(int n, XorShift64& rng, int& a, int& b, int& c) {
     c = b + lenB;
 }
 
-inline double eval_obj(const Instance& inst, i64 cost, i64 g_m, i64 e_m) {
+inline void sample_swap_two_move(int n, XorShift64& rng, int& i, int& j) {
+    int max_d = std::min(15, n - 1);
+    int d = 1 + static_cast<int>(rng.next_u32() % max_d);
+    int max_i = n - 1 - d;
+    i = (max_i > 0) ? static_cast<int>(rng.next_u32() % (max_i + 1)) : 0;
+    j = i + d;
+}
+
+inline bool sample_cand_move(const State& st, XorShift64& rng, int& a, int& b, int& c) {
+    int n = st.inst->n;
+    int u = static_cast<int>(rng.next_u32() % n);
+    const auto& cands = st.inst->top_succ[u];
+    if (cands.empty()) return false;
+    int v = cands[rng.next_u32() % cands.size()];
+    int iu = st.pos[u];
+    int iv = st.pos[v];
+    if (iu == iv - 1) return false;
+    if (iu < iv - 1) {
+        a = iu;
+        b = iu;
+        c = iv - 1;
+    } else {
+        a = iv;
+        b = iu - 1;
+        c = iu;
+    }
+    return true;
+}
+
+inline double eval_true_obj(const Instance& inst, i64 cost, i64 g_m, i64 e_m, double inv_b) {
     i64 qg_m = inst.q_sum_m + g_m;
     double log_qg = (qg_m > 0) ? std::log(static_cast<double>(qg_m) * 0.001) : -1e18;
-    double cost_term = static_cast<double>(cost) / static_cast<double>(inst.b_lim);
-    double risk_term = 0.002 * (static_cast<double>(e_m) * 0.001);
-    return log_qg - cost_term - risk_term;
+    return log_qg - static_cast<double>(cost) * inv_b - 0.000002 * static_cast<double>(e_m);
+}
+
+inline double eval_phi(const Instance& inst, i64 cost, i64 g_m, i64 e_m, double inv_b, double rho) {
+    double base = eval_true_obj(inst, cost, g_m, e_m, inv_b);
+    if (cost > inst.b_lim) {
+        base -= rho * (static_cast<double>(cost - inst.b_lim) * inv_b);
+    }
+    return base;
 }
 
 #ifdef TEST_DELTAS
@@ -356,50 +595,78 @@ int run_delta_tests(State& st, int num_moves) {
     int feas_applied = 0;
 
     for (int step = 0; step < num_moves; ++step) {
-        int a = static_cast<int>(rng.next_u32() % (n - 1));
-        int c = a + 1 + static_cast<int>(rng.next_u32() % (n - 1 - a));
-        int b = a + static_cast<int>(rng.next_u32() % (c - a));
+        bool do_swp2 = ((step & 1) == 1);
+        if (!do_swp2) {
+            int a = static_cast<int>(rng.next_u32() % (n - 1));
+            int c = a + 1 + static_cast<int>(rng.next_u32() % (n - 1 - a));
+            int b = a + static_cast<int>(rng.next_u32() % (c - a));
 
-        bool feas_fast = st.can_swap_blocks(a, b, c);
-        i64 dCost = st.delta_cost_swap_blocks(a, b, c);
-        i64 dG = 0, dE = 0;
-        st.delta_ge_swap_blocks(a, b, c, dG, dE);
+            bool feas_fast = st.can_swap_blocks(a, b, c);
+            i64 dCost = st.delta_cost_swap_blocks(a, b, c);
+            i64 dG = 0, dE = 0;
+            st.delta_ge_swap_blocks(a, b, c, dG, dE);
 
-        i64 old_cost = st.cost;
-        i64 old_g = st.g_m;
-        i64 old_e = st.e_m;
+            i64 old_cost = st.cost, old_g = st.g_m, old_e = st.e_m;
+            st.apply_swap_blocks(a, b, c, dCost, dG, dE);
 
-        st.apply_swap_blocks(a, b, c, dCost, dG, dE);
-
-        i64 t = st.inst->l0;
-        i64 full_cost = 0, full_g = 0, full_e = 0;
-        for (int k = 0; k < n; ++k) {
-            int u = st.p[k];
-            full_cost += st.inst->pin_val[u] * t + st.inst->pout_val[u] * st.inst->o_val[u];
-            t += st.inst->o_val[u];
-            if (k + 1 < n) {
-                int v = st.p[k + 1];
-                full_g += st.inst->s_m[u * n + v];
-                full_e += st.inst->r_m[u * n + v];
+            i64 t = st.inst->l0, full_cost = 0, full_g = 0, full_e = 0;
+            for (int k = 0; k < n; ++k) {
+                int u = st.p[k];
+                full_cost += st.inst->pin_val[u] * t + st.inst->pout_val[u] * st.inst->o_val[u];
+                t += st.inst->o_val[u];
+                if (k + 1 < n) {
+                    const SR& cell = st.inst->sr[u * n + st.p[k + 1]];
+                    full_g += cell.s;
+                    full_e += cell.r;
+                }
             }
-        }
-        bool feas_full = st.is_feasible_full();
-
-        if (old_cost + dCost != full_cost ||
-            old_g + dG != full_g ||
-            old_e + dE != full_e ||
-            feas_fast != feas_full) {
-            ++mismatches;
-        }
-
-        if (!feas_fast) {
-            int rev_b = a + (c - b) - 1;
-            i64 rdCost = st.delta_cost_swap_blocks(a, rev_b, c);
-            i64 rdG = 0, rdE = 0;
-            st.delta_ge_swap_blocks(a, rev_b, c, rdG, rdE);
-            st.apply_swap_blocks(a, rev_b, c, rdCost, rdG, rdE);
+            bool feas_full = State::validate_perm_from_scratch(*st.inst, st.p);
+            if (old_cost + dCost != full_cost || old_g + dG != full_g ||
+                old_e + dE != full_e || feas_fast != feas_full) {
+                ++mismatches;
+            }
+            if (!feas_fast) {
+                int rev_b = a + (c - b) - 1;
+                i64 rdCost = st.delta_cost_swap_blocks(a, rev_b, c);
+                i64 rdG = 0, rdE = 0;
+                st.delta_ge_swap_blocks(a, rev_b, c, rdG, rdE);
+                st.apply_swap_blocks(a, rev_b, c, rdCost, rdG, rdE);
+            } else {
+                ++feas_applied;
+            }
         } else {
-            ++feas_applied;
+            int i = 0, j = 0;
+            sample_swap_two_move(n, rng, i, j);
+
+            bool feas_fast = st.can_swap_two(i, j);
+            i64 dCost = st.delta_cost_swap_two(i, j);
+            i64 dG = 0, dE = 0;
+            st.delta_ge_swap_two(i, j, dG, dE);
+
+            i64 old_cost = st.cost, old_g = st.g_m, old_e = st.e_m;
+            st.apply_swap_two(i, j, dCost, dG, dE);
+
+            i64 t = st.inst->l0, full_cost = 0, full_g = 0, full_e = 0;
+            for (int k = 0; k < n; ++k) {
+                int u = st.p[k];
+                full_cost += st.inst->pin_val[u] * t + st.inst->pout_val[u] * st.inst->o_val[u];
+                t += st.inst->o_val[u];
+                if (k + 1 < n) {
+                    const SR& cell = st.inst->sr[u * n + st.p[k + 1]];
+                    full_g += cell.s;
+                    full_e += cell.r;
+                }
+            }
+            bool feas_full = State::validate_perm_from_scratch(*st.inst, st.p);
+            if (old_cost + dCost != full_cost || old_g + dG != full_g ||
+                old_e + dE != full_e || feas_fast != feas_full) {
+                ++mismatches;
+            }
+            if (!feas_fast) {
+                st.apply_swap_two(i, j, -dCost, -dG, -dE);
+            } else {
+                ++feas_applied;
+            }
         }
     }
 
@@ -423,25 +690,36 @@ int run_feas_tests(State& st, int num_moves) {
     int feas_applied = 0;
 
     for (int step = 0; step < num_moves; ++step) {
-        int a = 0, b = 0, c = 0;
-        sample_move(n, rng, a, b, c);
-
-        bool feas_fast = st.can_swap_blocks(a, b, c);
-
-        std::vector<int> p_copy = st.p;
-        std::rotate(p_copy.begin() + a, p_copy.begin() + (b + 1), p_copy.begin() + (c + 1));
-        bool feas_full = State::validate_perm_from_scratch(*st.inst, p_copy);
-
-        if (feas_fast != feas_full) {
-            ++mismatches;
-        }
-
-        if (feas_fast) {
-            i64 dCost = st.delta_cost_swap_blocks(a, b, c);
-            i64 dG = 0, dE = 0;
-            st.delta_ge_swap_blocks(a, b, c, dG, dE);
-            st.apply_swap_blocks(a, b, c, dCost, dG, dE);
-            ++feas_applied;
+        if ((step & 1) == 0) {
+            int a = 0, b = 0, c = 0;
+            sample_block_move(n, rng, a, b, c);
+            bool feas_fast = st.can_swap_blocks(a, b, c);
+            std::vector<int> p_copy = st.p;
+            std::rotate(p_copy.begin() + a, p_copy.begin() + (b + 1), p_copy.begin() + (c + 1));
+            bool feas_full = State::validate_perm_from_scratch(*st.inst, p_copy);
+            if (feas_fast != feas_full) ++mismatches;
+            if (feas_fast) {
+                i64 dCost = st.delta_cost_swap_blocks(a, b, c);
+                i64 dG = 0, dE = 0;
+                st.delta_ge_swap_blocks(a, b, c, dG, dE);
+                st.apply_swap_blocks(a, b, c, dCost, dG, dE);
+                ++feas_applied;
+            }
+        } else {
+            int i = 0, j = 0;
+            sample_swap_two_move(n, rng, i, j);
+            bool feas_fast = st.can_swap_two(i, j);
+            std::vector<int> p_copy = st.p;
+            std::swap(p_copy[i], p_copy[j]);
+            bool feas_full = State::validate_perm_from_scratch(*st.inst, p_copy);
+            if (feas_fast != feas_full) ++mismatches;
+            if (feas_fast) {
+                i64 dCost = st.delta_cost_swap_two(i, j);
+                i64 dG = 0, dE = 0;
+                st.delta_ge_swap_two(i, j, dG, dE);
+                st.apply_swap_two(i, j, dCost, dG, dE);
+                ++feas_applied;
+            }
         }
     }
 
@@ -527,7 +805,7 @@ bool repair_cost_descent(State& st, XorShift64& rng, const std::vector<Move>& al
                 for (int tr = 0; tr < block_trials; ++tr) {
                     if (timed_out()) return false;
                     int a = 0, b = 0, c = 0;
-                    sample_move(n, rng, a, b, c);
+                    sample_block_move(n, rng, a, b, c);
                     i64 dCost = st.delta_cost_swap_blocks(a, b, c);
                     if (dCost < 0 && st.can_swap_blocks(a, b, c)) {
                         i64 dG = 0, dE = 0;
@@ -548,7 +826,6 @@ bool repair_cost_descent(State& st, XorShift64& rng, const std::vector<Move>& al
 
 int main(int argc, char** argv) {
     Deadline dl;
-
     FastScanner sc;
     Instance inst;
 
@@ -557,6 +834,7 @@ int main(int argc, char** argv) {
     }
 
     int n = inst.n;
+    inst.words = (n + 63) >> 6;
     inst.q_m.resize(n);
     inst.o_val.resize(n);
     inst.pin_val.resize(n);
@@ -570,10 +848,17 @@ int main(int argc, char** argv) {
         inst.q_sum_m += inst.q_m[i];
     }
 
-    inst.s_m.resize(n * n);
-    inst.r_m.resize(n * n);
-    for (int i = 0; i < n * n; ++i) sc.next_milli(inst.s_m[i]);
-    for (int i = 0; i < n * n; ++i) sc.next_milli(inst.r_m[i]);
+    inst.sr.resize(n * n);
+    for (int i = 0; i < n * n; ++i) {
+        i64 v = 0;
+        sc.next_milli(v);
+        inst.sr[i].s = static_cast<int32_t>(v);
+    }
+    for (int i = 0; i < n * n; ++i) {
+        i64 v = 0;
+        sc.next_milli(v);
+        inst.sr[i].r = static_cast<int32_t>(v);
+    }
 
     int m = 0;
     sc.next_int(m);
@@ -600,7 +885,6 @@ int main(int argc, char** argv) {
     }
     inst.l_bound = inst.l_orig;
     inst.r_bound = inst.r_orig;
-    double t_parse_ms = dl.elapsed_ms();
 
     // Topological order via Kahn's algorithm.
     std::vector<int> rem_indeg = inst.indeg;
@@ -615,9 +899,7 @@ int main(int argc, char** argv) {
         q.pop();
         topo.push_back(u);
         for (int v : inst.adj[u]) {
-            if (--rem_indeg[v] == 0) {
-                q.push(v);
-            }
+            if (--rem_indeg[v] == 0) q.push(v);
         }
     }
 
@@ -626,24 +908,62 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // Window tightening along the DAG (0-indexed).
+    // Window tightening along the DAG.
     for (int u : topo) {
         for (int v : inst.adj[u]) {
-            if (inst.l_bound[v] < inst.l_bound[u] + 1) {
-                inst.l_bound[v] = inst.l_bound[u] + 1;
-            }
+            if (inst.l_bound[v] < inst.l_bound[u] + 1) inst.l_bound[v] = inst.l_bound[u] + 1;
         }
     }
     for (int idx = n - 1; idx >= 0; --idx) {
         int u = topo[idx];
         for (int v : inst.adj[u]) {
-            if (inst.r_bound[u] > inst.r_bound[v] - 1) {
-                inst.r_bound[u] = inst.r_bound[v] - 1;
-            }
+            if (inst.r_bound[u] > inst.r_bound[v] - 1) inst.r_bound[u] = inst.r_bound[v] - 1;
         }
     }
 
-    // Earliest Deadline First with Smith's rule tie-breaker.
+    // Transitive closure bitsets anc[N][8], desc[N][8].
+    inst.anc.assign(n, {});
+    inst.desc.assign(n, {});
+    int W = inst.words;
+    for (int idx = n - 1; idx >= 0; --idx) {
+        int u = topo[idx];
+        for (int v : inst.adj[u]) {
+            inst.desc[u][v >> 6] |= (1ULL << (v & 63));
+            for (int w = 0; w < W; ++w) inst.desc[u][w] |= inst.desc[v][w];
+        }
+    }
+    for (int u : topo) {
+        for (int v : inst.adj[u]) {
+            inst.anc[v][u >> 6] |= (1ULL << (u & 63));
+            for (int w = 0; w < W; ++w) inst.anc[v][w] |= inst.anc[u][w];
+        }
+    }
+
+    // Precompute top-24 successor candidates per agent by S - wR * R.
+    double est_qg = static_cast<double>(inst.q_sum_m) * 0.001 + 50.0 * std::max(1, n - 1);
+    double r_weight = 0.002 * est_qg;
+    inst.top_succ.assign(n, {});
+    std::vector<std::pair<double, int>> cands;
+    cands.reserve(n);
+    for (int u = 0; u < n; ++u) {
+        cands.clear();
+        for (int v = 0; v < n; ++v) {
+            if (v == u) continue;
+            if ((inst.anc[u][v >> 6] >> (v & 63)) & 1ULL) continue;  // v ->+ u impossible to insert u before v
+            const SR& cell = inst.sr[u * n + v];
+            double val = static_cast<double>(cell.s) * 0.001 - r_weight * (static_cast<double>(cell.r) * 0.001);
+            cands.push_back({val, v});
+        }
+        int keep = std::min(24, static_cast<int>(cands.size()));
+        if (keep > 0) {
+            std::partial_sort(cands.begin(), cands.begin() + keep, cands.end(),
+                              [](const auto& a, const auto& b) { return a.first > b.first; });
+            inst.top_succ[u].resize(keep);
+            for (int k = 0; k < keep; ++k) inst.top_succ[u][k] = cands[k].second;
+        }
+    }
+
+    // EDF construction with Smith's rule tie-breaker.
     auto is_better = [&](int a, int b) {
         if (inst.r_bound[a] != inst.r_bound[b]) return inst.r_bound[a] < inst.r_bound[b];
         bool za = (inst.o_val[a] == 0);
@@ -663,14 +983,11 @@ int main(int argc, char** argv) {
     std::vector<char> used(n, 0);
     std::vector<int> init_p;
     init_p.reserve(n);
-
     for (int k = 0; k < n; ++k) {
         int best = -1;
         for (int i = 0; i < n; ++i) {
             if (!used[i] && rem_preds[i] == 0 && inst.l_bound[i] <= k) {
-                if (best == -1 || is_better(i, best)) {
-                    best = i;
-                }
+                if (best == -1 || is_better(i, best)) best = i;
             }
         }
         if (best == -1) {
@@ -679,13 +996,10 @@ int main(int argc, char** argv) {
         }
         used[best] = 1;
         init_p.push_back(best);
-        for (int v : inst.adj[best]) {
-            --rem_preds[v];
-        }
+        for (int v : inst.adj[best]) --rem_preds[v];
     }
 
     State st(inst, std::move(init_p));
-    double t_edf_ms = dl.elapsed_ms();
 
 #ifdef TEST_DELTAS
     int num_moves_d = (argc >= 2) ? std::atoi(argv[1]) : 1000000;
@@ -712,8 +1026,9 @@ int main(int argc, char** argv) {
             t += inst.o_val[u];
             if (k + 1 < n) {
                 int v = perm[k + 1];
-                out_g_m += inst.s_m[u * n + v];
-                out_e_m += inst.r_m[u * n + v];
+                const SR& cell = inst.sr[u * n + v];
+                out_g_m += cell.s;
+                out_e_m += cell.r;
             }
         }
         return out_cost <= inst.b_lim;
@@ -729,57 +1044,6 @@ int main(int argc, char** argv) {
         }
     }
 
-#ifdef MINCOST_ONLY
-    if (n >= 2) {
-        inst.b_lim = -1;  // Always descend to minimum Cost.
-        std::vector<Move> all_moves;
-        if (n <= 60) {
-            for (int a = 0; a < n - 1; ++a) {
-                for (int b = a; b < n - 1; ++b) {
-                    for (int c = b + 1; c < n; ++c) {
-                        all_moves.push_back({a, b, c});
-                    }
-                }
-            }
-        }
-        State best_mc = st;
-        repair_cost_descent(st, rng, all_moves, dl, Deadline::REPAIR_SOFT_MS);
-        if (st.cost < best_mc.cost) best_mc = st;
-
-        while (!dl.past(Deadline::REPAIR_SOFT_MS) && !dl.safety_hit()) {
-            st = best_mc;
-            int pert_moves = 2 + static_cast<int>(rng.next_u32() % std::max(1, std::min(12, n)));
-            int applied = 0;
-            for (int tr = 0; tr < pert_moves * 8 && applied < pert_moves; ++tr) {
-                if (dl.past(Deadline::REPAIR_SOFT_MS) || dl.safety_hit()) break;
-                int a = static_cast<int>(rng.next_u32() % (n - 1));
-                int c = a + 1 + static_cast<int>(rng.next_u32() % (n - 1 - a));
-                int b = a + static_cast<int>(rng.next_u32() % (c - a));
-                if (st.can_swap_blocks(a, b, c)) {
-                    i64 dCost = st.delta_cost_swap_blocks(a, b, c);
-                    i64 dG = 0, dE = 0;
-                    st.delta_ge_swap_blocks(a, b, c, dG, dE);
-                    st.apply_swap_blocks(a, b, c, dCost, dG, dE);
-                    ++applied;
-                }
-            }
-            repair_cost_descent(st, rng, all_moves, dl, Deadline::REPAIR_SOFT_MS);
-            if (st.cost < best_mc.cost && State::validate_perm_from_scratch(inst, st.p)) {
-                best_mc = st;
-            }
-        }
-        st = std::move(best_mc);
-        st.recompute_all();
-    }
-    for (int k = 0; k < n; ++k) {
-        if (k > 0) std::cout << ' ';
-        std::cout << (st.p[k] + 1);
-    }
-    std::cout << '\n';
-    return 0;
-#endif
-
-    // Budget repair: end by 1500 ms if Cost <= B, else continue until 3500 ms max.
     bool repair_needed = (st.cost > inst.b_lim);
     bool repaired = false;
     if (repair_needed && n >= 2 && !dl.safety_hit()) {
@@ -787,9 +1051,7 @@ int main(int argc, char** argv) {
         if (n <= 60) {
             for (int a = 0; a < n - 1; ++a) {
                 for (int b = a; b < n - 1; ++b) {
-                    for (int c = b + 1; c < n; ++c) {
-                        all_moves.push_back({a, b, c});
-                    }
+                    for (int c = b + 1; c < n; ++c) all_moves.push_back({a, b, c});
                 }
             }
         }
@@ -816,9 +1078,7 @@ int main(int argc, char** argv) {
                     }
                 }
                 repair_cost_descent(st, rng, all_moves, dl, limit_ms);
-                if (st.cost < best_rep.cost) {
-                    best_rep = st;
-                }
+                if (st.cost < best_rep.cost) best_rep = st;
             }
         };
 
@@ -838,78 +1098,281 @@ int main(int argc, char** argv) {
             }
         }
     }
-    double t_repair_ms = dl.elapsed_ms();
 
-    // Save EDF-repaired order as fallback before hill climbing.
-    std::vector<int> fallback_p = has_best_valid ? best_valid_p : st.p;
+    std::vector<int> edf_fallback_p = has_best_valid ? best_valid_p : st.p;
+    double inv_b = 1.0 / static_cast<double>(inst.b_lim);
+    double init_obj = eval_true_obj(inst, st.cost, st.g_m, st.e_m, inv_b);
 
-    // Hill climbing on the real objective: obj = log(Q+G) - Cost/B - 0.002*E.
-    double init_obj = eval_obj(inst, st.cost, st.g_m, st.e_m);
-    double cur_obj = init_obj;
-    uint64_t hc_iters = 0;
-    uint64_t hc_accepted = 0;
+    // Precompute log table of 65536 entries for fast SA acceptance.
+    std::vector<double> log_table(65536);
+    for (int i = 0; i < 65536; ++i) {
+        log_table[i] = std::log((static_cast<double>(i) + 0.5) / 65536.0);
+    }
 
-    // Per-move-type statistics: [0]=adj_swap (1,1), [1]=insert (1,>1 or >1,1), [2]=block (>=2,>=2).
+    // Track best_feasible separately (Cost <= B and true objective best).
+    std::vector<int> best_feas_p;
+    double best_feas_obj = -1e30;
+    bool has_best_feas = false;
+    if (st.cost <= inst.b_lim) {
+        has_best_feas = true;
+        best_feas_p = st.p;
+        best_feas_obj = init_obj;
+    }
+
+    // Move mix thresholds out of 100.
+    constexpr int PCT_BLK = (SA_MOVE_MIX == 1) ? 60 : ((SA_MOVE_MIX == 2) ? 80 : 70);
+    constexpr int PCT_SWP = (SA_MOVE_MIX == 1) ? 20 : ((SA_MOVE_MIX == 2) ? 10 : 15);
+
+    // Calibrate T0 by sampling up to 2000 random feasible moves from start state.
+    double t0 = 0.01;
+    if (n >= 2) {
+        std::vector<double> worsening;
+        worsening.reserve(2000);
+        double base_phi = eval_phi(inst, st.cost, st.g_m, st.e_m, inv_b, SA_RHO_START);
+        int tries = 0;
+        while (static_cast<int>(worsening.size()) < 2000 && tries < 12000) {
+            ++tries;
+            int roll = static_cast<int>(rng.next_u32() % 100);
+            if (roll < PCT_BLK) {
+                int a = 0, b = 0, c = 0;
+                sample_block_move(n, rng, a, b, c);
+                if (!st.can_swap_blocks(a, b, c)) continue;
+                i64 dCost = st.delta_cost_swap_blocks(a, b, c);
+                i64 dG = 0, dE = 0;
+                st.delta_ge_swap_blocks(a, b, c, dG, dE);
+                double dphi = eval_phi(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b, SA_RHO_START) - base_phi;
+                if (dphi < -1e-12) worsening.push_back(dphi);
+            } else if (roll < PCT_BLK + PCT_SWP) {
+                int i = 0, j = 0;
+                sample_swap_two_move(n, rng, i, j);
+                if (!st.can_swap_two(i, j)) continue;
+                i64 dCost = st.delta_cost_swap_two(i, j);
+                i64 dG = 0, dE = 0;
+                st.delta_ge_swap_two(i, j, dG, dE);
+                double dphi = eval_phi(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b, SA_RHO_START) - base_phi;
+                if (dphi < -1e-12) worsening.push_back(dphi);
+            } else {
+                int a = 0, b = 0, c = 0;
+                if (!sample_cand_move(st, rng, a, b, c)) continue;
+                if (!st.can_swap_blocks(a, b, c)) continue;
+                i64 dCost = st.delta_cost_swap_blocks(a, b, c);
+                i64 dG = 0, dE = 0;
+                st.delta_ge_swap_blocks(a, b, c, dG, dE);
+                double dphi = eval_phi(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b, SA_RHO_START) - base_phi;
+                if (dphi < -1e-12) worsening.push_back(dphi);
+            }
+        }
+        if (!worsening.empty()) {
+            double lo = 1e-7, hi = 10.0;
+            for (int bs = 0; bs < 30; ++bs) {
+                double mid = 0.5 * (lo + hi);
+                double sum_p = 0.0;
+                for (double dp : worsening) sum_p += std::exp(dp / mid);
+                double mean_p = sum_p / static_cast<double>(worsening.size());
+                if (mean_p < SA_TARGET_ACC) lo = mid;
+                else hi = mid;
+            }
+            t0 = std::max(1e-6, std::min(10.0, 0.5 * (lo + hi)));
+        }
+    }
+
+    double polish_ms = (dl.search_ms >= 2000.0) ? 150.0 : (0.1 * dl.search_ms);
+    double sa_deadline_ms = std::max(dl.elapsed_ms(), dl.search_ms - polish_ms);
+    double sa_start_ms = dl.elapsed_ms();
+    double sa_span_ms = std::max(1.0, sa_deadline_ms - sa_start_ms);
+
+    double cur_rho = SA_RHO_START;
+    double cur_temp = t0;
+    double cur_phi = eval_phi(inst, st.cost, st.g_m, st.e_m, inv_b, cur_rho);
+    double log_rho_ratio = std::log(SA_RHO_END / SA_RHO_START);
+    double log_t_ratio = std::log(SA_T1_RATIO);
+
+    uint64_t sa_iters = 0;
     uint64_t mv_prop[3] = {0, 0, 0};
     uint64_t mv_feas[3] = {0, 0, 0};
     uint64_t mv_acc[3] = {0, 0, 0};
+    uint64_t q_prop[4] = {0, 0, 0, 0};
+    uint64_t q_feas[4] = {0, 0, 0, 0};
+    uint64_t q_acc[4] = {0, 0, 0, 0};
+    int cur_q = 0;
 
+    if (n >= 2 && !dl.past(sa_deadline_ms) && !dl.safety_hit()) {
+        while (true) {
+            if ((sa_iters & 255ULL) == 0) {
+                double now_ms = dl.elapsed_ms();
+                if (now_ms >= sa_deadline_ms || now_ms > dl.safety_ms) break;
+                double t_norm = (now_ms - sa_start_ms) / sa_span_ms;
+                if (t_norm < 0.0) t_norm = 0.0;
+                if (t_norm > 1.0) t_norm = 1.0;
+                cur_temp = t0 * std::exp(log_t_ratio * t_norm);
+                cur_rho = SA_RHO_START * std::exp(log_rho_ratio * t_norm);
+                cur_phi = eval_phi(inst, st.cost, st.g_m, st.e_m, inv_b, cur_rho);
+                cur_q = std::min(3, static_cast<int>(t_norm * 4.0));
+            }
+            ++sa_iters;
+            ++q_prop[cur_q];
+
+            int roll = static_cast<int>(rng.next_u32() % 100);
+            if (roll < PCT_BLK) {
+                ++mv_prop[0];
+                int a = 0, b = 0, c = 0;
+                sample_block_move(n, rng, a, b, c);
+                if (!st.can_swap_blocks(a, b, c)) continue;
+                ++mv_feas[0];
+                ++q_feas[cur_q];
+                i64 dCost = st.delta_cost_swap_blocks(a, b, c);
+                i64 dG = 0, dE = 0;
+                st.delta_ge_swap_blocks(a, b, c, dG, dE);
+                double cand_phi = eval_phi(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b, cur_rho);
+                double dphi = cand_phi - cur_phi;
+                if (dphi >= 0.0 || dphi >= cur_temp * log_table[rng.next_u32() >> 16]) {
+                    st.apply_swap_blocks(a, b, c, dCost, dG, dE);
+                    cur_phi = cand_phi;
+                    ++mv_acc[0];
+                    ++q_acc[cur_q];
+                    if (st.cost <= inst.b_lim) {
+                        double true_obj = cand_phi;
+                        if (!has_best_feas || true_obj > best_feas_obj) {
+                            has_best_feas = true;
+                            best_feas_p = st.p;
+                            best_feas_obj = true_obj;
+                        }
+                    }
+                }
+            } else if (roll < PCT_BLK + PCT_SWP) {
+                ++mv_prop[1];
+                int i = 0, j = 0;
+                sample_swap_two_move(n, rng, i, j);
+                if (!st.can_swap_two(i, j)) continue;
+                ++mv_feas[1];
+                ++q_feas[cur_q];
+                i64 dCost = st.delta_cost_swap_two(i, j);
+                i64 dG = 0, dE = 0;
+                st.delta_ge_swap_two(i, j, dG, dE);
+                double cand_phi = eval_phi(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b, cur_rho);
+                double dphi = cand_phi - cur_phi;
+                if (dphi >= 0.0 || dphi >= cur_temp * log_table[rng.next_u32() >> 16]) {
+                    st.apply_swap_two(i, j, dCost, dG, dE);
+                    cur_phi = cand_phi;
+                    ++mv_acc[1];
+                    ++q_acc[cur_q];
+                    if (st.cost <= inst.b_lim) {
+                        double true_obj = cand_phi;
+                        if (!has_best_feas || true_obj > best_feas_obj) {
+                            has_best_feas = true;
+                            best_feas_p = st.p;
+                            best_feas_obj = true_obj;
+                        }
+                    }
+                }
+            } else {
+                ++mv_prop[2];
+                int a = 0, b = 0, c = 0;
+                if (!sample_cand_move(st, rng, a, b, c)) continue;
+                if (!st.can_swap_blocks(a, b, c)) continue;
+                ++mv_feas[2];
+                ++q_feas[cur_q];
+                i64 dCost = st.delta_cost_swap_blocks(a, b, c);
+                i64 dG = 0, dE = 0;
+                st.delta_ge_swap_blocks(a, b, c, dG, dE);
+                double cand_phi = eval_phi(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b, cur_rho);
+                double dphi = cand_phi - cur_phi;
+                if (dphi >= 0.0 || dphi >= cur_temp * log_table[rng.next_u32() >> 16]) {
+                    st.apply_swap_blocks(a, b, c, dCost, dG, dE);
+                    cur_phi = cand_phi;
+                    ++mv_acc[2];
+                    ++q_acc[cur_q];
+                    if (st.cost <= inst.b_lim) {
+                        double true_obj = cand_phi;
+                        if (!has_best_feas || true_obj > best_feas_obj) {
+                            has_best_feas = true;
+                            best_feas_p = st.p;
+                            best_feas_obj = true_obj;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Strict hill-climbing polish for remaining ~150 ms from best_feasible.
+    if (has_best_feas) {
+        st = State(inst, best_feas_p);
+    }
+    std::vector<int> hc_fallback_p = has_best_feas ? best_feas_p : edf_fallback_p;
+    double polish_obj = eval_true_obj(inst, st.cost, st.g_m, st.e_m, inv_b);
+    uint64_t hc_iters = 0, hc_acc = 0;
     if (st.cost <= inst.b_lim && n >= 2 && !dl.past(dl.search_ms) && !dl.safety_hit()) {
         while (true) {
             if ((hc_iters & 63ULL) == 0) {
                 if (dl.past(dl.search_ms) || dl.safety_hit()) break;
             }
             ++hc_iters;
-
-            int a = 0, b = 0, c = 0;
-            sample_move(n, rng, a, b, c);
-            int lenA = b - a + 1;
-            int lenB = c - b;
-            int mtype = (lenA == 1 && lenB == 1) ? 0 : ((lenA == 1 || lenB == 1) ? 1 : 2);
-            ++mv_prop[mtype];
-
-            if (!st.can_swap_blocks(a, b, c)) continue;
-
-            i64 dCost = st.delta_cost_swap_blocks(a, b, c);
-            if (st.cost + dCost > inst.b_lim) continue;
-            ++mv_feas[mtype];
-
-            i64 dG = 0, dE = 0;
-            st.delta_ge_swap_blocks(a, b, c, dG, dE);
-            double cand_obj = eval_obj(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE);
-            if (cand_obj > cur_obj + 1e-14) {
-                st.apply_swap_blocks(a, b, c, dCost, dG, dE);
-                cur_obj = cand_obj;
-                ++hc_accepted;
-                ++mv_acc[mtype];
+            int roll = static_cast<int>(rng.next_u32() % 100);
+            if (roll < PCT_BLK) {
+                int a = 0, b = 0, c = 0;
+                sample_block_move(n, rng, a, b, c);
+                if (!st.can_swap_blocks_window(a, b, c)) continue;
+                i64 dCost = st.delta_cost_swap_blocks(a, b, c);
+                if (st.cost + dCost > inst.b_lim || !st.can_swap_blocks_dag(a, b, c)) continue;
+                i64 dG = 0, dE = 0;
+                st.delta_ge_swap_blocks(a, b, c, dG, dE);
+                double cand = eval_true_obj(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b);
+                if (cand > polish_obj + 1e-14) {
+                    st.apply_swap_blocks(a, b, c, dCost, dG, dE);
+                    polish_obj = cand;
+                    ++hc_acc;
+                }
+            } else if (roll < PCT_BLK + PCT_SWP) {
+                int i = 0, j = 0;
+                sample_swap_two_move(n, rng, i, j);
+                i64 dCost = st.delta_cost_swap_two(i, j);
+                if (st.cost + dCost > inst.b_lim || !st.can_swap_two(i, j)) continue;
+                i64 dG = 0, dE = 0;
+                st.delta_ge_swap_two(i, j, dG, dE);
+                double cand = eval_true_obj(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b);
+                if (cand > polish_obj + 1e-14) {
+                    st.apply_swap_two(i, j, dCost, dG, dE);
+                    polish_obj = cand;
+                    ++hc_acc;
+                }
+            } else {
+                int a = 0, b = 0, c = 0;
+                if (!sample_cand_move(st, rng, a, b, c)) continue;
+                if (!st.can_swap_blocks_window(a, b, c)) continue;
+                i64 dCost = st.delta_cost_swap_blocks(a, b, c);
+                if (st.cost + dCost > inst.b_lim || !st.can_swap_blocks_dag(a, b, c)) continue;
+                i64 dG = 0, dE = 0;
+                st.delta_ge_swap_blocks(a, b, c, dG, dE);
+                double cand = eval_true_obj(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b);
+                if (cand > polish_obj + 1e-14) {
+                    st.apply_swap_blocks(a, b, c, dCost, dG, dE);
+                    polish_obj = cand;
+                    ++hc_acc;
+                }
             }
         }
     }
-    double t_hc_ms = dl.elapsed_ms();
 
-    // Final from-scratch self-check: permutation, precedence, windows, and Cost <= B.
+    // Fallback chain: SA+polish -> best_feasible -> HC fallback -> repaired EDF.
     i64 final_cost = 0, final_g_m = 0, final_e_m = 0;
     const char* fallback_used = "NONE";
     if (!full_verify(st.p, final_cost, final_g_m, final_e_m)) {
-        i64 fb_cost = 0, fb_g_m = 0, fb_e_m = 0;
-        if (full_verify(fallback_p, fb_cost, fb_g_m, fb_e_m)) {
-            st.p = fallback_p;
-            final_cost = fb_cost;
-            final_g_m = fb_g_m;
-            final_e_m = fb_e_m;
-            fallback_used = "EDF_REPAIRED";
+        if (has_best_feas && full_verify(best_feas_p, final_cost, final_g_m, final_e_m)) {
+            st.p = best_feas_p;
+            fallback_used = "BEST_FEAS";
+        } else if (full_verify(hc_fallback_p, final_cost, final_g_m, final_e_m)) {
+            st.p = hc_fallback_p;
+            fallback_used = "HC_FALLBACK";
         } else {
-            st.p = fallback_p;
-            final_cost = fb_cost;
-            final_g_m = fb_g_m;
-            final_e_m = fb_e_m;
-            fallback_used = "EDF_REPAIRED_OVER_B";
+            full_verify(edf_fallback_p, final_cost, final_g_m, final_e_m);
+            st.p = edf_fallback_p;
+            fallback_used = (final_cost <= inst.b_lim) ? "EDF_REPAIRED" : "EDF_REPAIRED_OVER_B";
         }
     }
-    double t_verify_ms = dl.elapsed_ms();
 
 #ifdef DEBUG
-    double final_obj = eval_obj(inst, final_cost, final_g_m, final_e_m);
+    double final_obj = eval_true_obj(inst, final_cost, final_g_m, final_e_m, inv_b);
     long double scratch_pts = 0.0L;
     if (final_cost <= inst.b_lim && State::validate_perm_from_scratch(inst, st.p)) {
         i64 u_m = inst.q_sum_m + static_cast<i64>(100000) * (n - 1);
@@ -920,10 +1383,10 @@ int main(int argc, char** argv) {
             scratch_pts = 100.0L * frac * std::expl(-cr) * std::expl(-0.002L * ev);
         }
     }
-    double t_print_ms = dl.elapsed_ms();
-    double total_sec = t_print_ms / 1000.0;
-    double time_ms = t_print_ms;
-    double ips = (total_sec > 1e-9) ? (static_cast<double>(hc_iters) / total_sec) : 0.0;
+    double time_ms = dl.elapsed_ms();
+    double total_sec = time_ms / 1000.0;
+    uint64_t total_iters = sa_iters + hc_iters;
+    double ips = (total_sec > 1e-9) ? (static_cast<double>(total_iters) / total_sec) : 0.0;
 
     if (repair_needed) {
         std::cerr << "REPAIR=" << (repaired ? "SUCCEEDED" : "FAILED") << " ";
@@ -933,18 +1396,18 @@ int main(int argc, char** argv) {
               << " Cost=" << final_cost
               << " B=" << inst.b_lim
               << " time_ms=" << std::setprecision(2) << time_ms
-              << " ts[parse=" << t_parse_ms
-              << " edf=" << t_edf_ms
-              << " rep=" << t_repair_ms
-              << " hc=" << t_hc_ms
-              << " ver=" << t_verify_ms
-              << " prn=" << t_print_ms << "]"
-              << " iters=" << hc_iters
+              << " T0=" << std::setprecision(5) << t0
+              << " iters=" << total_iters
               << " ips=" << std::setprecision(0) << ips
-              << " accepted=" << hc_accepted
-              << " stats[adj:" << mv_prop[0] << "/" << mv_feas[0] << "/" << mv_acc[0]
-              << " ins:" << mv_prop[1] << "/" << mv_feas[1] << "/" << mv_acc[1]
-              << " blk:" << mv_prop[2] << "/" << mv_feas[2] << "/" << mv_acc[2] << "]"
+              << " hc_acc=" << hc_acc
+              << " stats[blk:" << mv_prop[0] << "/" << mv_feas[0] << "/" << mv_acc[0]
+              << " swp2:" << mv_prop[1] << "/" << mv_feas[1] << "/" << mv_acc[1]
+              << " cand:" << mv_prop[2] << "/" << mv_feas[2] << "/" << mv_acc[2] << "]"
+              << std::setprecision(4)
+              << " qacc=[" << (q_feas[0] ? 1.0 * q_acc[0] / q_feas[0] : 0.0)
+              << "," << (q_feas[1] ? 1.0 * q_acc[1] / q_feas[1] : 0.0)
+              << "," << (q_feas[2] ? 1.0 * q_acc[2] / q_feas[2] : 0.0)
+              << "," << (q_feas[3] ? 1.0 * q_acc[3] / q_feas[3] : 0.0) << "]"
               << " fallback=" << fallback_used
               << std::setprecision(6)
               << " init_obj=" << init_obj
@@ -952,20 +1415,19 @@ int main(int argc, char** argv) {
               << " score=" << scratch_pts
               << " " << (final_cost <= inst.b_lim ? "OK" : "OVER BUDGET") << "\n";
 #else
-    (void)t_parse_ms;
-    (void)t_edf_ms;
-    (void)t_repair_ms;
-    (void)t_hc_ms;
-    (void)t_verify_ms;
     (void)repaired;
     (void)repair_needed;
     (void)init_obj;
-    (void)cur_obj;
+    (void)best_feas_obj;
+    (void)sa_iters;
     (void)hc_iters;
-    (void)hc_accepted;
+    (void)hc_acc;
     (void)mv_prop;
     (void)mv_feas;
     (void)mv_acc;
+    (void)q_prop;
+    (void)q_feas;
+    (void)q_acc;
     (void)fallback_used;
 #endif
 

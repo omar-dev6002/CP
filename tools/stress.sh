@@ -5,6 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 NUM_CASES="${1:-500}"
 SEED="${2:-12345}"
+SOLVER_CPP="${3:-$ROOT_DIR/src/solve.cpp}"
 
 EXE_EXT=""
 STATIC_FLAG=""
@@ -27,7 +28,7 @@ elif [[ ! -f "$SCORER_BIN" || "$ROOT_DIR/tools/my_scorer.cpp" -nt "$SCORER_BIN" 
     g++ -O2 -std=c++17 $STATIC_FLAG "$ROOT_DIR/tools/my_scorer.cpp" -o "$SCORER_BIN"
 fi
 
-g++ -O2 -std=c++17 $STATIC_FLAG -DHC_DEADLINE_MS=20.0 "$ROOT_DIR/src/solve.cpp" -o "$SOLVER_BIN"
+g++ -O2 -std=c++17 $STATIC_FLAG -DHC_DEADLINE_MS=20.0 "$SOLVER_CPP" -o "$SOLVER_BIN"
 g++ -O2 -std=c++17 $STATIC_FLAG "$ROOT_DIR/tools/brute.cpp" -o "$BRUTE_BIN"
 
 TMP_DIR="$ROOT_DIR/.stress_tmp"
