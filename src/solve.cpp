@@ -36,6 +36,10 @@
 #define SA_MOVE_MIX 0
 #endif
 
+#ifndef SA_SEED
+#define SA_SEED 88172645463325252ULL
+#endif
+
 namespace {
 
 using i64 = long long;
@@ -763,25 +767,36 @@ bool repair_cost_descent(State& st, XorShift64& rng, const std::vector<Move>& al
         if (dl.past(limit_ms) || dl.safety_hit()) return false;
         bool improved = false;
         shuffle_vec(order_i);
-        shuffle_vec(order_t);
 
-        for (int i : order_i) {
-            for (int t : order_t) {
+        // Pass 1: best single-agent relocation per agent in a full sweep.
+        for (int u : order_i) {
+            if (dl.past(limit_ms) || dl.safety_hit()) return false;
+            int cur_pos = st.pos[u];
+            i64 best_dc = 0;
+            int best_a = -1, best_b = -1, best_c = -1;
+            int lo_t = st.inst->l_bound[u];
+            int hi_t = st.inst->r_bound[u];
+            for (int t = lo_t; t <= hi_t; ++t) {
                 if (timed_out()) return false;
-                if (t == i) continue;
-                int a = (t > i) ? i : t;
-                int b = (t > i) ? i : (i - 1);
-                int c = (t > i) ? t : i;
+                if (t == cur_pos) continue;
+                int a = (t > cur_pos) ? cur_pos : t;
+                int b = (t > cur_pos) ? cur_pos : (cur_pos - 1);
+                int c = (t > cur_pos) ? t : cur_pos;
                 i64 dCost = st.delta_cost_swap_blocks(a, b, c);
-                if (dCost < 0 && st.can_swap_blocks(a, b, c)) {
-                    i64 dG = 0, dE = 0;
-                    st.delta_ge_swap_blocks(a, b, c, dG, dE);
-                    st.apply_swap_blocks(a, b, c, dCost, dG, dE);
-                    improved = true;
-                    break;
+                if (dCost < best_dc && st.can_swap_blocks(a, b, c)) {
+                    best_dc = dCost;
+                    best_a = a;
+                    best_b = b;
+                    best_c = c;
                 }
             }
-            if (improved || st.cost <= st.inst->b_lim) break;
+            if (best_a != -1) {
+                i64 dG = 0, dE = 0;
+                st.delta_ge_swap_blocks(best_a, best_b, best_c, dG, dE);
+                st.apply_swap_blocks(best_a, best_b, best_c, best_dc, dG, dE);
+                improved = true;
+                if (st.cost <= st.inst->b_lim) break;
+            }
         }
         if (st.cost <= st.inst->b_lim) break;
 
@@ -801,18 +816,43 @@ bool repair_cost_descent(State& st, XorShift64& rng, const std::vector<Move>& al
                     }
                 }
             } else {
-                int block_trials = 40000;
-                for (int tr = 0; tr < block_trials; ++tr) {
-                    if (timed_out()) return false;
-                    int a = 0, b = 0, c = 0;
-                    sample_block_move(n, rng, a, b, c);
-                    i64 dCost = st.delta_cost_swap_blocks(a, b, c);
-                    if (dCost < 0 && st.can_swap_blocks(a, b, c)) {
+                // Bounded split-point block sweep (up to span 64 per side).
+                std::vector<int> splits(n - 1);
+                std::iota(splits.begin(), splits.end(), 0);
+                shuffle_vec(splits);
+                for (int b : splits) {
+                    if (dl.past(limit_ms) || dl.safety_hit()) return false;
+                    if (st.stR[0][b] <= 0 || st.stL[0][b + 1] <= 0) continue;
+                    int maxA = std::min(64, b + 1);
+                    int maxB = std::min(64, n - 1 - b);
+                    int min_r_A = st.stR[0][b];
+                    i64 best_dc = 0;
+                    int best_a = -1, best_c = -1;
+                    for (int lenA = 1; lenA <= maxA; ++lenA) {
+                        int a = b - lenA + 1;
+                        if (st.stR[0][a] < min_r_A) min_r_A = st.stR[0][a];
+                        if (min_r_A == 0) break;
+                        int limB = std::min(maxB, min_r_A);
+                        int min_l_B = st.stL[0][b + 1];
+                        for (int lenB = 1; lenB <= limB; ++lenB) {
+                            if (timed_out()) return false;
+                            int c = b + lenB;
+                            if (st.stL[0][c] < min_l_B) min_l_B = st.stL[0][c];
+                            if (min_l_B < lenA) break;
+                            i64 dCost = st.delta_cost_swap_blocks(a, b, c);
+                            if (dCost < best_dc && st.can_swap_blocks_dag(a, b, c)) {
+                                best_dc = dCost;
+                                best_a = a;
+                                best_c = c;
+                            }
+                        }
+                    }
+                    if (best_a != -1) {
                         i64 dG = 0, dE = 0;
-                        st.delta_ge_swap_blocks(a, b, c, dG, dE);
-                        st.apply_swap_blocks(a, b, c, dCost, dG, dE);
+                        st.delta_ge_swap_blocks(best_a, b, best_c, dG, dE);
+                        st.apply_swap_blocks(best_a, b, best_c, best_dc, dG, dE);
                         improved = true;
-                        break;
+                        if (st.cost <= st.inst->b_lim) break;
                     }
                 }
             }
@@ -1012,7 +1052,12 @@ int main(int argc, char** argv) {
     (void)argv;
 #endif
 
-    XorShift64 rng(88172645463325252ULL);
+    uint64_t sa_seed = SA_SEED;
+    if (argc >= 3 && argv[1][0] == '-' && argv[1][1] == '-' && argv[1][2] == 's') {
+        sa_seed = std::strtoull(argv[2], nullptr, 10);
+    }
+    XorShift64 rng(sa_seed);
+    double first_ok_ms = (st.cost <= inst.b_lim) ? dl.elapsed_ms() : -1.0;
 
     auto full_verify = [&](const std::vector<int>& perm, i64& out_cost, i64& out_g_m, i64& out_e_m) -> bool {
         if (!State::validate_perm_from_scratch(inst, perm)) return false;
@@ -1091,6 +1136,7 @@ int main(int argc, char** argv) {
         st.recompute_all();
         repaired = (st.cost <= inst.b_lim);
         if (repaired) {
+            if (first_ok_ms < 0.0) first_ok_ms = dl.elapsed_ms();
             i64 cr = 0, gr = 0, er = 0;
             if (full_verify(st.p, cr, gr, er)) {
                 best_valid_p = st.p;
@@ -1231,6 +1277,7 @@ int main(int argc, char** argv) {
                     ++mv_acc[0];
                     ++q_acc[cur_q];
                     if (st.cost <= inst.b_lim) {
+                        if (first_ok_ms < 0.0) first_ok_ms = dl.elapsed_ms();
                         double true_obj = cand_phi;
                         if (!has_best_feas || true_obj > best_feas_obj) {
                             has_best_feas = true;
@@ -1257,6 +1304,7 @@ int main(int argc, char** argv) {
                     ++mv_acc[1];
                     ++q_acc[cur_q];
                     if (st.cost <= inst.b_lim) {
+                        if (first_ok_ms < 0.0) first_ok_ms = dl.elapsed_ms();
                         double true_obj = cand_phi;
                         if (!has_best_feas || true_obj > best_feas_obj) {
                             has_best_feas = true;
@@ -1283,6 +1331,7 @@ int main(int argc, char** argv) {
                     ++mv_acc[2];
                     ++q_acc[cur_q];
                     if (st.cost <= inst.b_lim) {
+                        if (first_ok_ms < 0.0) first_ok_ms = dl.elapsed_ms();
                         double true_obj = cand_phi;
                         if (!has_best_feas || true_obj > best_feas_obj) {
                             has_best_feas = true;
@@ -1396,6 +1445,7 @@ int main(int argc, char** argv) {
               << " Cost=" << final_cost
               << " B=" << inst.b_lim
               << " time_ms=" << std::setprecision(2) << time_ms
+              << " first_ok_ms=" << first_ok_ms
               << " T0=" << std::setprecision(5) << t0
               << " iters=" << total_iters
               << " ips=" << std::setprecision(0) << ips
@@ -1429,6 +1479,7 @@ int main(int argc, char** argv) {
     (void)q_feas;
     (void)q_acc;
     (void)fallback_used;
+    (void)first_ok_ms;
 #endif
 
     for (int k = 0; k < n; ++k) {
