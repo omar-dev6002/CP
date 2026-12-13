@@ -2,3 +2,9 @@
 .bench_tmp.*
 .stress_tmp/
 __pycache__/
+data/oracle1/*.in
+data/oracle1/*.hid
+data/oracle1/*.copt
+data/oracle2/*.in
+data/oracle2/*.hid
+data/oracle2/*.copt
