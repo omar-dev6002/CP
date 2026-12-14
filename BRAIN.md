@@ -23,7 +23,14 @@
 - **Precision**: Only `Q, S, R` are reals (1-3 digits, optional `.`, 1-3 decimals); parse as `int64` x1000. `N, L0, B, O, pin, pout, Cost` are exact `int64` integers (no x1000 scaling, avoiding overflow on `maxvals` up to `1e15`).
 
 ## Decisions
-- **Overnight autonomous run started**: `2026-12-13T02:13:21+05:30` (6.5h experiment cutoff: `2026-12-13T08:43:21+05:30`).
+- **Phase 14 overnight run started**: `2026-12-15T00:59:29+05:30` (7h new-experiment cutoff: `2026-12-15T07:59:29+05:30`).
+- **Phase 14 assumptions**:
+  - `data/train500` (`s0..s5`, seeds `14100000..14202005`) and `data/val500` (`s6..s11`, seeds `15100000..15202011`) use fresh distinct per-instance seeds across all 12 families (`72` + `72` `N=500` instances; `tightB100/101/105` tightened via `tools/tighten.py` + `exp_p6_mincost.cpp` from distinct `loose` bases).
+  - Pooled `tightB` in the new promotion rule covers all `93` `tightB*` instances (`data/val` `9` + `data/train` `18` + `data/tightB100_pool` `30` + `data/val500` `18` + `data/train500` `18`) at both `TIME_SCALE=1.0` and `0.5`.
+  - Phase 14A noise measurement uses `4` seeds (`1..4`) sequentially on `12` `N=500` instances (`1` per family from `data/val500`, `s6`).
+  - Phase 14B Step 3 variants (`nab5`, `nab10`, `chain10L`) test `5%` nab (from `blk`), `10%` nab (from `blk`), and chain length `2..10` (`10%` weight) independently against the post-14A `solve.cpp`.
+  - Clean submit check verifies zero matches for `DEBUG|TEST_|MINCOST|PROFILE|getenv|TIME_SCALE|stderr|cerr|argv` and clean compilation with both `-std=c++17` and `-std=c++20` (`-Wall -Wextra`).
+- **Overnight autonomous run started (Phase 0–13B)**: `2026-12-13T02:13:21+05:30` (6.5h experiment cutoff: `2026-12-13T08:43:21+05:30`).
 - Assumptions: `maxvals` uses `N=30, 150, 500` (`O=50000, pin=pout=10000, L0=200000`, `slack=2.0`) for a uniform `9 x 3 x 6 = 162` grid in `data/suite/`, plus `27` `tightB{100,101,105}` instances (`seeds 0-1` train, `seed 2` val). Total: `99` train, `90` val. `bench.sh` and `bench_fast.sh` accept optional `[tag] [data_dir] [solver_cpp]` so experiments stay in `src/exp_*.cpp` without touching `src/solve.cpp`.
 - Parse `N, L0, B, O, pin, pout` as exact `int64`; parse `Q, S, R` as `int64` x1000.
 - Keep `src/solve.cpp` single-file C++17 with `fread` fast input and no file I/O; debug output gated behind `-DDEBUG`.
