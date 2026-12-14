@@ -103,9 +103,11 @@ def eval_one(args):
 
 
 def main():
+    src_cpp = sys.argv[1] if len(sys.argv) > 1 else "src/solve.cpp"
+    out_csv = sys.argv[2] if len(sys.argv) > 2 else "results/p11b_planted.csv"
     exe = "src/.p11b_solve.exe"
     scorer = "tools/my_scorer.exe"
-    subprocess.run(["g++", "-O2", "-std=c++17", "-static", "-Wall", "-Wextra", "src/solve.cpp", "-o", exe], check=True)
+    subprocess.run(["g++", "-O2", "-std=c++17", "-static", "-Wall", "-Wextra", src_cpp, "-o", exe], check=True)
 
     paths = sorted(glob.glob("data/planted/*.in"))
     tasks = []
@@ -115,7 +117,6 @@ def main():
             tasks.append((exe, scorer, p, ts, idx))
             idx += 1
 
-    out_csv = "results/p11b_planted.csv"
     rows = []
     try:
         with open(out_csv, "w", encoding="utf-8", newline="\n") as f:
