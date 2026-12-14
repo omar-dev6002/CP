@@ -79,13 +79,15 @@ def eval_single(args):
     time_ms = float(m_tm.group(1)) if m_tm else 0.0
     m_n = re.search(r"N=(\d+)", err)
     n_val = int(m_n.group(1)) if m_n else 0
+    m_st = re.search(r"stats\[([^\]]+)\]", err)
+    stats_str = m_st.group(1).replace(" ", ";") if m_st else ""
 
     valid = ("VALID" in sc and "INVALID" not in sc and rc == 0)
     mp = re.search(r"points=([0-9.eE+-]+)", sc)
     pts = float(mp.group(1)) if (valid and mp) else 0.0
     base = os.path.basename(path)
     fam = base.split("_")[0]
-    return (split, base, fam, n_val, ts, seed, valid, pts, ips, time_ms)
+    return (split, base, fam, n_val, ts, seed, valid, pts, ips, time_ms, stats_str)
 
 
 def load_csv(path):
@@ -99,6 +101,7 @@ def load_csv(path):
                 row["valid"] == "True",
                 float(row["points"]),
                 float(row["ips"]),
+                row.get("stats", ""),
             )
     return data
 
@@ -118,11 +121,11 @@ def summarize_paired(cand_csv, base_csv, name):
             all_valid_b = 0
             total_runs = 0
             for inst in insts:
-                fam, n_val, _, _, _ = cand[(split, inst, ts, 1)]
+                fam, n_val, _, _, _, _ = cand[(split, inst, ts, 1)]
                 c_vals, b_vals, c_ips, b_ips = [], [], [], []
                 for sd in (1, 2):
-                    _, _, vc, pc, ipsc = cand[(split, inst, ts, sd)]
-                    _, _, vb, pb, ipsb = base[(split, inst, ts, sd)]
+                    _, _, vc, pc, ipsc, _ = cand[(split, inst, ts, sd)]
+                    _, _, vb, pb, ipsb, _ = base[(split, inst, ts, sd)]
                     all_valid_c += int(vc)
                     all_valid_b += int(vb)
                     total_runs += 1
@@ -171,6 +174,33 @@ def summarize_paired(cand_csv, base_csv, name):
                 ci = sum(r[7] for r in sub) / n
                 ipct = (100.0 * (ci - bi) / bi) if bi > 0 else 0.0
                 print(f"{label:<18} {n:>3} {bm:>10.6f} {cm:>10.6f} {md:>+10.6f} {se:>8.6f} {bi:>10,.0f} {ci:>10,.0f} {ipct:>+6.1f}%")
+
+            # Aggregated move stats if logged
+            mv_totals = {}
+            mv_order = []
+            for inst in insts:
+                for sd in (1, 2):
+                    st_s = cand[(split, inst, ts, sd)][5]
+                    if not st_s:
+                        continue
+                    for tok in st_s.split(";"):
+                        if ":" not in tok:
+                            continue
+                        k, vals = tok.split(":", 1)
+                        nums = [int(x) for x in vals.split("/")]
+                        if k not in mv_totals:
+                            mv_totals[k] = [0] * len(nums)
+                            mv_order.append(k)
+                        for idx_v, val_v in enumerate(nums):
+                            mv_totals[k][idx_v] += val_v
+            if mv_totals:
+                print(f"Move stats ({split} ts={ts}):")
+                for k in mv_order:
+                    v = mv_totals[k]
+                    if len(v) >= 4:
+                        print(f"  {k:<6s}: prop={v[0]:>13,}  feas={v[1]:>13,} ({100.0*v[1]/max(1,v[0]):5.1f}%)  acc={v[2]:>11,} ({100.0*v[2]/max(1,v[1]):5.2f}%)  newbest={v[3]:>8,}")
+                    else:
+                        print(f"  {k:<6s}: prop={v[0]:>13,}  feas={v[1]:>13,} ({100.0*v[1]/max(1,v[0]):5.1f}%)  acc={v[2]:>11,}")
 
 
 def pooled_tightb_summary(pool_csv, base_csv, cand_csv):
@@ -251,24 +281,24 @@ def main():
             ex_list, sc_bin, path, sp, ts, seed, tid = args
             out = []
             for nm, ex in ex_list:
-                _, base_nm, fam, n_val, _, _, v, pts, ips, tm = eval_single(
+                _, base_nm, fam, n_val, _, _, v, pts, ips, tm, stats_str = eval_single(
                     (ex, sc_bin, path, sp, ts, seed, f"ilv_{prefix}_{nm}", tid)
                 )
-                out.append((nm, sp, base_nm, fam, n_val, ts, seed, v, pts, ips, tm))
+                out.append((nm, sp, base_nm, fam, n_val, ts, seed, v, pts, ips, tm, stats_str))
             return out
 
         files_csv = {}
         for nm, _ in exes:
             p = os.path.join(ROOT, "results", f"{prefix}_ilv_{nm}.csv")
             f = open(p, "w", encoding="utf-8", newline="\n")
-            f.write("split,instance,family,n,ts,seed,valid,points,ips,time_ms\n")
+            f.write("split,instance,family,n,ts,seed,valid,points,ips,time_ms,stats\n")
             files_csv[nm] = f
         try:
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
                 done = 0
                 for res_list in pool.map(run_tuple, tasks):
-                    for nm, sp, base_nm, fam, n_val, ts, sd, v, pts, ips, tm in res_list:
-                        files_csv[nm].write(f"{sp},{base_nm},{fam},{n_val},{ts},{sd},{v},{pts:.6f},{ips:.0f},{tm:.2f}\n")
+                    for nm, sp, base_nm, fam, n_val, ts, sd, v, pts, ips, tm, stats_str in res_list:
+                        files_csv[nm].write(f"{sp},{base_nm},{fam},{n_val},{ts},{sd},{v},{pts:.6f},{ips:.0f},{tm:.2f},{stats_str}\n")
                     for f in files_csv.values():
                         f.flush()
                     done += 1
@@ -316,8 +346,8 @@ def main():
 
         def run_tuple(args):
             p, ts, sd, tid = args
-            _, base, _, nv, _, _, vb, pb, ib, _ = eval_single((ex_b, scorer, p, "pool", ts, sd, f"{prefix}_pb", tid))
-            _, _, _, _, _, _, vc, pc, ic, _ = eval_single((ex_c, scorer, p, "pool", ts, sd, f"{prefix}_pc", tid))
+            _, base, _, nv, _, _, vb, pb, ib, _, _ = eval_single((ex_b, scorer, p, "pool", ts, sd, f"{prefix}_pb", tid))
+            _, _, _, _, _, _, vc, pc, ic, _, _ = eval_single((ex_c, scorer, p, "pool", ts, sd, f"{prefix}_pc", tid))
             return (base, nv, ts, sd, vb, pb, ib, vc, pc, ic)
 
         out_csv = os.path.join(ROOT, "results", f"{prefix}_pool30.csv")
