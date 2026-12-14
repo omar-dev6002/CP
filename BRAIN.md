@@ -88,8 +88,11 @@
     - 4-seed noise on `12` `val500` `s6` instances (`48/48` valid): mean SD = `0.105497`, RMS SD = `0.119083`, est. `val500` (`N=72`) 1-seed noise = `0.014034` (`RMS/sqrt(72)`).
     - Built `src/exp_p14_cc.cpp` (`chain10` + Phase 13A combo: Metropolis-before-feasibility, flat `slackL`/`slackR`, `fast_log1p_small` + `neg_log_table`). Clean compile (`-std=c++17` and `-std=c++20`, `-Wall -Wextra`); `TEST_DELTAS` & `TEST_FEAS` (`1e6` each on `tight_n500_s6` & `wide-intervals_n500_s6`): `0` mismatches. Quiet ABBA `ips`: `+26.0%..+57.6%` on `dense-dag`/`tight`/`cost-heavy`/`loose`/`wide-intervals` (`18.67M -> 20.84M` mean over `7` families, `-41.7%` on `narrow-intervals`).
     - Paired interleaved vs `src/solve.cpp` (`144/144` valid each split, `228/228` valid old `tightB`): `VAL500 1.0 = +0.059808 ± 0.018144` (`+12.7%` `ips`), `VAL500 0.5 = +0.078239 ± 0.016730` (`+11.6%` `ips`), `TRAIN500 1.0 = +0.035609 ± 0.014103` (`+13.1%` `ips`), `TRAIN500 0.5 = +0.079749 ± 0.021230` (`+11.2%` `ips`), `ALL_tightB_pooled (93) = +0.065932` (`1.0`) / `+0.027083` (`0.5`). **Not promoted** (`VAL500 1.0 = +0.0598 < +0.10`); see `REPORT_PHASE14A.md`.
+  - Phase 14B (`exp_p14_nab`, non-adjacent block exchange `A M B -> B M A`):
+    - Built `src/exp_p14_nab.cpp` (`nab5`: `55/5/25/10/5`), `src/exp_p14_nab10.cpp` (`nab10`: `50/5/25/10/10`), and `src/exp_p14_chain10L.cpp` (chain length `2..10`).
+    - Verified `0` mismatches in `TEST_DELTAS` & `TEST_FEAS` (`1e6` each on `wide-intervals_n500_s6`, `tight_n500_s6`, `dense-dag_n500_s6`, plus `-D_GLIBCXX_DEBUG` on `narrow-intervals_n500_s6` for `nab` and `wide-intervals_n500_s6` for `chain10L`), clean C++17/C++20 `-Wall -Wextra` build.
 - **Next**:
-  - Phase 14B: `exp_p14_nab` (non-adjacent block exchange `A M B -> B M A`), variants `nab5`, `nab10`, and `chain10L` (chain length `2..10`) on `val500`/`train500`.
+  - Paired interleaved evaluation of `nab5`, `nab10`, `chain10L` vs `src/solve.cpp` on `val500` and `train500`.
   - Combine Phase 13A (`order + slack + fastlog` `+7.9%–9.2%` `ips`, `+16%–20%` on `N=500`) on top of promoted `chain10` (recovering `chain`'s `-6%` `ips` cost while testing whether `VAL 0.5` crosses `+0.04`).
   - Run [EXPERIMENT_JUDGE.md](EXPERIMENT_JUDGE.md) on Codeforces Custom Invocation to measure judge `w`, `c`, `it`, `ips`, and reported CF time.
   - Pre-SA Cost margin warmup + Cost-weighted candidate moves on `tightB`/`tight`/`wide-intervals`.
