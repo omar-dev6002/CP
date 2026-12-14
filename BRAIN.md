@@ -86,6 +86,7 @@
     - Generated & validated `data/val500` (`72/72` `N=500`, `s6..s11`) and `data/train500` (`72/72` `N=500`, `s0..s5`) with distinct fresh seeds (`14M..15M`); updated `AGENTS.md` Gate (b) (`val500 1.0 >= +0.10`, `val500/train500 0.5 >= -0.02`, `train500 1.0 >= -0.05`, pooled `tightB` `>= -0.05`).
     - Baseline `src/solve.cpp` (`TIME_SCALE=1.0`, sequential): `val500` = `72/72` valid, **`37.680485`** (`17.85M` ips, `max_int=4150.04 ms`); `train500` = `72/72` valid, **`37.671973`** (`16.91M` ips, `max_int=4150.10 ms`).
     - 4-seed noise on `12` `val500` `s6` instances (`48/48` valid): mean SD = `0.105497`, RMS SD = `0.119083`, est. `val500` (`N=72`) 1-seed noise = `0.014034` (`RMS/sqrt(72)`).
+    - Built `src/exp_p14_cc.cpp` (`chain10` + Phase 13A combo: Metropolis-before-feasibility, flat `slackL`/`slackR`, `fast_log1p_small` + `neg_log_table`). Clean compile (`-std=c++17` and `-std=c++20`, `-Wall -Wextra`); `TEST_DELTAS` & `TEST_FEAS` (`1e6` each on `tight_n500_s6` & `wide-intervals_n500_s6`): `0` mismatches. Quiet ABBA `ips`: `+26.0%..+57.6%` on `dense-dag`/`tight`/`cost-heavy`/`loose`/`wide-intervals` (`18.67M -> 20.84M` mean over `7` families, `-41.7%` on `narrow-intervals`).
 - **Next**:
   - Combine Phase 13A (`order + slack + fastlog` `+7.9%–9.2%` `ips`, `+16%–20%` on `N=500`) on top of promoted `chain10` (recovering `chain`'s `-6%` `ips` cost while testing whether `VAL 0.5` crosses `+0.04`).
   - Run [EXPERIMENT_JUDGE.md](EXPERIMENT_JUDGE.md) on Codeforces Custom Invocation to measure judge `w`, `c`, `it`, `ips`, and reported CF time.
