@@ -172,7 +172,12 @@ def main():
     finally:
         for ex in (exe_dbg, exe_rel):
             if os.path.exists(ex):
-                os.remove(ex)
+                for _ in range(5):
+                    try:
+                        os.remove(ex)
+                        break
+                    except OSError:
+                        time.sleep(0.2)
 
 
 if __name__ == "__main__":
