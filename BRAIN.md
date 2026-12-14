@@ -96,8 +96,10 @@
       - `nab10`: `VAL500 1.0 = +0.037736 ± 0.015626` (`-7.5%` `ips`), `VAL500 0.5 = +0.042983 ± 0.020780`, `TRAIN500 1.0 = +0.020117 ± 0.018213`, `TRAIN500 0.5 = +0.010578 ± 0.019286`.
       - `chain10L`: `VAL500 1.0 = -0.013351 ± 0.017098` (`+0.3%` `ips`), `VAL500 0.5 = +0.022539 ± 0.018914`, `TRAIN500 1.0 = -0.014698 ± 0.017175`, `TRAIN500 0.5 = -0.020329 ± 0.019709`.
     - Built & verified `src/exp_p14_cc_nab5.cpp` (`exp_p14_cc` + `nab5`, `0` mismatches on `TEST_DELTAS` & `TEST_FEAS` `1e6` x 3 `N=500` + `-D_GLIBCXX_DEBUG`).
+    - Paired interleaved `exp_p14_cc_nab5` vs `src/solve.cpp` (`144/144` valid every split): `VAL500 1.0 = +0.087781 ± 0.020634` (`+3.9%` `ips`, `-45.3%` `narrow-intervals`), `VAL500 0.5 = +0.123427 ± 0.023221`, `TRAIN500 1.0 = +0.058753 ± 0.019320`, `TRAIN500 0.5 = +0.054961 ± 0.022021`.
+    - Built & verified `src/exp_p14_cc_nab5_ep.cpp` (`cc_nab5` + `O(1)` 4-endpoint slack filter before `delta`/`eval_sa_delta`): `0` mismatches (`TEST_DELTAS`/`TEST_FEAS` `1e6`), quiet ABBA `ips` = `+17.9%` mean (`18.51M -> 21.83M`, `narrow-intervals` recovered `-45% -> -4.6%`, `tightB100` `-12% -> +4.9%`).
 - **Next**:
-  - Paired interleaved evaluation of `exp_p14_cc_nab5` vs `src/solve.cpp` on `val500` and `train500`.
+  - Paired interleaved evaluation of `exp_p14_cc_nab5_ep` vs `src/solve.cpp` on `val500` and `train500`.
   - Combine Phase 13A (`order + slack + fastlog` `+7.9%–9.2%` `ips`, `+16%–20%` on `N=500`) on top of promoted `chain10` (recovering `chain`'s `-6%` `ips` cost while testing whether `VAL 0.5` crosses `+0.04`).
   - Run [EXPERIMENT_JUDGE.md](EXPERIMENT_JUDGE.md) on Codeforces Custom Invocation to measure judge `w`, `c`, `it`, `ips`, and reported CF time.
   - Pre-SA Cost margin warmup + Cost-weighted candidate moves on `tightB`/`tight`/`wide-intervals`.
