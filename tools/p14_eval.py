@@ -297,7 +297,7 @@ def summarize_paired(cand_csv, base_csv, name):
     cand = load_eval_csv(cand_csv)
     base = load_eval_csv(base_csv)
     print(f"\n==================== {name} vs BASELINE ====================")
-    splits = [sp for sp in ("val500", "train500", "tightb_old") if any(k[0] == sp for k in cand)]
+    splits = [sp for sp in ("val500", "train500", "tightb_old", "probe12") if any(k[0] == sp for k in cand)]
     summary_stats = {}
     for split in splits:
         for ts in (1.0, 0.5):
@@ -440,6 +440,9 @@ def run_interleaved_job(prefix, mode_split, workers, specs):
     if mode_split in ("train500", "all500"):
         for p in sorted(glob.glob(os.path.join(ROOT, "data", "train500", "*.in"))):
             task_items.append(("train500", p))
+    if mode_split == "probe12":
+        for p in sorted(glob.glob(os.path.join(ROOT, "data", "train500", "*_s0.in"))):
+            task_items.append(("probe12", p))
     if mode_split == "tightb_old":
         for p in sorted(glob.glob(os.path.join(ROOT, "data", "val", "tightB*.in"))):
             task_items.append(("old_val", p))
@@ -448,10 +451,11 @@ def run_interleaved_job(prefix, mode_split, workers, specs):
         for p in sorted(glob.glob(os.path.join(ROOT, "data", "tightB100_pool", "*.in"))):
             task_items.append(("pool30", p))
 
+    ts_list = (1.0,) if mode_split == "probe12" else (1.0, 0.5)
     tasks = []
     idx = 0
     for sp, path in task_items:
-        for ts in (1.0, 0.5):
+        for ts in ts_list:
             for seed in (1, 2):
                 tasks.append((exes, scorer, path, sp, ts, seed, idx))
                 idx += 1

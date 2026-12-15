@@ -97,12 +97,11 @@
       - `chain10L`: `VAL500 1.0 = -0.013351 ± 0.017098` (`+0.3%` `ips`), `VAL500 0.5 = +0.022539 ± 0.018914`, `TRAIN500 1.0 = -0.014698 ± 0.017175`, `TRAIN500 0.5 = -0.020329 ± 0.019709`.
     - Built & verified `src/exp_p14_cc_nab5.cpp` (`exp_p14_cc` + `nab5`, `0` mismatches on `TEST_DELTAS` & `TEST_FEAS` `1e6` x 3 `N=500` + `-D_GLIBCXX_DEBUG`).
     - Paired interleaved `exp_p14_cc_nab5` vs `src/solve.cpp` (`144/144` valid every split): `VAL500 1.0 = +0.087781 ± 0.020634` (`+3.9%` `ips`, `-45.3%` `narrow-intervals`), `VAL500 0.5 = +0.123427 ± 0.023221`, `TRAIN500 1.0 = +0.058753 ± 0.019320`, `TRAIN500 0.5 = +0.054961 ± 0.022021`.
-    - Built & verified `src/exp_p14_cc_nab5_ep.cpp` (`cc_nab5` + `O(1)` 4-endpoint slack filter before `delta`/`eval_sa_delta`): `0` mismatches (`TEST_DELTAS`/`TEST_FEAS` `1e6`), quiet ABBA `ips` = `+17.9%` mean (`18.51M -> 21.83M`, `narrow-intervals` recovered `-45% -> -4.6%`, `tightB100` `-12% -> +4.9%`).
+    - Built & verified `src/exp_p14_cc_nab5_ep.cpp` (`cc_nab5` + `O(1)` 4-endpoint slack filter before `delta`/`eval_sa_delta`): `0` mismatches (`TEST_DELTAS`/`TEST_FEAS` `1e6`), quiet ABBA `ips` = `+17.9%` mean (`18.51M -> 21.83M`, `narrow-intervals` `-45% -> -4.6%`, `tightB100` `-12% -> +4.9%`). Paired interleaved vs `src/solve.cpp` (`576/576` valid): `VAL500 1.0 = +0.074924 ± 0.015997` (`+19.6%` `ips`), `VAL500 0.5 = +0.156783 ± 0.020873`, `TRAIN500 1.0 = +0.078552 ± 0.018549`, `TRAIN500 0.5 = +0.131221 ± 0.020454`, `new500_tightB(36) = +0.041516` (`1.0`) / `+0.174613` (`0.5`). Diagnostic on `val500` `s6` revealed `qacc = [0.092–0.133, 0.004–0.008, 0.0001–0.0002, 0.0000]` and `hc_acc = 0` (`N=500` SA freezes after `t_norm ~ 0.5`).
+    - Drafted and compiled cleanly (`-std=c++17` & `-std=c++20` `-Wall -Wextra`) three follow-up probes on `cc_nab5_ep`: `src/exp_p14_wcand.cpp`, `src/exp_p14_reheat2.cpp`, `src/exp_p14_tpow.cpp` (plus `probe12` split in `tools/p14_eval.py`); paused before server restart and halted new experiments at the 7h cutoff (`07:59:29 +05:30`; resumed `11:32 +05:30`). **No promotion in Phase 14**: `src/solve.cpp` & `src/submit.cpp` stay unchanged at `chain10` (`best_40.919120.cpp`). See `REPORT_PHASE14B.md` & `REPORT_MORNING.md`.
 - **Next**:
-  - Paired interleaved evaluation of `exp_p14_cc_nab5_ep` vs `src/solve.cpp` on `val500` and `train500`.
-  - Combine Phase 13A (`order + slack + fastlog` `+7.9%–9.2%` `ips`, `+16%–20%` on `N=500`) on top of promoted `chain10` (recovering `chain`'s `-6%` `ips` cost while testing whether `VAL 0.5` crosses `+0.04`).
+  - Benchmark the compiled follow-up probes (`exp_p14_wcand.cpp`, `exp_p14_reheat2.cpp`, `exp_p14_tpow.cpp`, and combined cooling+wcand) via `probe12` and full `all500` interleaved checks to fix the `t_norm >= 0.5` SA freeze.
   - Run [EXPERIMENT_JUDGE.md](EXPERIMENT_JUDGE.md) on Codeforces Custom Invocation to measure judge `w`, `c`, `it`, `ips`, and reported CF time.
-  - Pre-SA Cost margin warmup + Cost-weighted candidate moves on `tightB`/`tight`/`wide-intervals`.
   - Run `-fsanitize=address,undefined` on Linux/WSL and verify against official `local_scorer.cpp` when available.
 
 ## Experiments
@@ -150,6 +149,11 @@
 | `exp_p13_chain20` | `50/5/25/20` chain relocation | `39.4635` (`+0.0993` @0.5) ilv | `40.9009` (`+0.0971` @0.5) ilv | 360/360 val, 396/396 tr, 120/120 pool30 | Stronger `val`/`tr` (`+0.097..+0.099`), fails `ALL_tightB 1.0 = -0.0570 < -0.05` |
 | `exp_p13_chain10w` | `chain10` + weak-edge tournament on `blk` cut points | `39.4425` (`+0.0854` @0.5) ilv | `40.8757` (`+0.0627` @0.5) ilv | 360/360 val, 396/396 tr, 120/120 pool30 | `-21%` `ips`, fails `ALL_tightB` (`-0.1584` / `-0.0621 < -0.05`) |
 | `exp_p14_cc` | `chain10` + Phase 13A combo (`order + slack + fastlog`) | `37.6271` (`+0.0356` / `+0.0797` @0.5) tr500 | `37.6379` (`+0.0598` / `+0.0782` @0.5) v500 | 576/576 500s, 228/228 old tightB | `+11.2%–13.1%` `ips`, `ALL_tightB_pooled(93)=+0.066/+0.027`; rejected (`val500 1.0 = +0.0598 < +0.10`) |
+| `exp_p14_nab` | `solve` + 5% non-adj block swap (`nab5`, `55/5/25/10/5`) | `37.6135` (`+0.0276` / `+0.0285` @0.5) tr500 | `37.6340` (`+0.0410` / `+0.0732` @0.5) v500 | 576/576 500s | `-4.8%..-5.1%` `ips`, `new500_tightB=+0.030/+0.054`; rejected (`< +0.10`) |
+| `exp_p14_nab10` | `solve` + 10% non-adj block swap (`nab10`, `50/5/25/10/10`) | `37.6061` (`+0.0201` / `+0.0106` @0.5) tr500 | `37.6308` (`+0.0377` / `+0.0430` @0.5) v500 | 576/576 500s | `-7.5%..-8.3%` `ips`, behind `nab5`; rejected |
+| `exp_p14_chain10L` | `solve` + `chain` length `2..10` (vs `2..6`) | `37.5713` (`-0.0147` / `-0.0203` @0.5) tr500 | `37.5797` (`-0.0134` / `+0.0225` @0.5) v500 | 576/576 500s | Chain feas drops `5.1% -> 3.7%`, loses at `1.0x`; rejected |
+| `exp_p14_cc_nab5` | `exp_p14_cc` + `nab5` | `37.6439` (`+0.0588` / `+0.0550` @0.5) tr500 | `37.6700` (`+0.0878` / `+0.1234` @0.5) v500 | 576/576 500s | Best `val500 1.0` (`+0.0878`), blocked by `-45%` `narrow` IPS & `< +0.10` |
+| `exp_p14_cc_nab5_ep` | `cc_nab5` + `O(1)` 4-endpoint slack prefilter | `37.6405` (`+0.0786` / `+0.1312` @0.5) tr500 | `37.6797` (`+0.0749` / `+0.1568` @0.5) v500 | 576/576 500s | `+19.6%` `ips`, `narrow` restored (`-1.6%`); `< +0.10` due to `t>=0.5` SA freeze |
 
 ## Ideas backlog
 - Ultra-tight benchmark families: `B = 1.00`, `1.01`, `1.05` times the best cost found by the repair step, generated by a script that runs the cost-minimizer and rewrites `B` (the found order is a valid witness, so the instance stays feasible).
