@@ -700,7 +700,7 @@ inline bool sample_cand_move(const State& st, XorShift64& rng, int& a, int& b, i
         }
         if (cnt == 0) return false;
         int iv = valid_iv[rng.next_u32() % cnt];
-        if (iv < iu) {
+        if (iv > iu) {
             a = iu;
             b = iu;
             c = iv;
