@@ -297,7 +297,7 @@ def summarize_paired(cand_csv, base_csv, name):
     cand = load_eval_csv(cand_csv)
     base = load_eval_csv(base_csv)
     print(f"\n==================== {name} vs BASELINE ====================")
-    splits = [sp for sp in ("val500", "train500", "tightb_old", "probe12") if any(k[0] == sp for k in cand)]
+    splits = [sp for sp in ("val500", "train500", "tightb_old", "probe12", "stress500") if any(k[0] == sp for k in cand)]
     summary_stats = {}
     for split in splits:
         for ts in (1.0, 0.5):
@@ -328,6 +328,8 @@ def summarize_paired(cand_csv, base_csv, name):
             for fam in fams:
                 sub = [r for r in rows if r[1] == fam]
                 n = len(sub)
+                if n == 0:
+                    continue
                 bm = sum(r[3] for r in sub) / n
                 cm = sum(r[4] for r in sub) / n
                 diffs = [r[5] for r in sub]
@@ -343,6 +345,8 @@ def summarize_paired(cand_csv, base_csv, name):
                 ("OVERALL", rows),
             ]:
                 n = len(sub)
+                if n == 0:
+                    continue
                 bm = sum(r[3] for r in sub) / n
                 cm = sum(r[4] for r in sub) / n
                 diffs = [r[5] for r in sub]
@@ -443,6 +447,9 @@ def run_interleaved_job(prefix, mode_split, workers, specs):
     if mode_split == "probe12":
         for p in sorted(glob.glob(os.path.join(ROOT, "data", "train500", "*_s0.in"))):
             task_items.append(("probe12", p))
+    if mode_split == "stress500":
+        for p in sorted(glob.glob(os.path.join(ROOT, "data", "stress500", "*.in"))):
+            task_items.append(("stress500", p))
     if mode_split == "tightb_old":
         for p in sorted(glob.glob(os.path.join(ROOT, "data", "val", "tightB*.in"))):
             task_items.append(("old_val", p))
@@ -451,7 +458,7 @@ def run_interleaved_job(prefix, mode_split, workers, specs):
         for p in sorted(glob.glob(os.path.join(ROOT, "data", "tightB100_pool", "*.in"))):
             task_items.append(("pool30", p))
 
-    ts_list = (1.0,) if mode_split == "probe12" else (1.0, 0.5)
+    ts_list = (1.0,) if mode_split in ("probe12", "stress500") else (1.0, 0.5)
     tasks = []
     idx = 0
     for sp, path in task_items:

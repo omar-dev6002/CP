@@ -9,6 +9,7 @@
 #include <iostream>
 #include <numeric>
 #include <queue>
+#include <type_traits>
 #include <vector>
 
 #ifndef HC_DEADLINE_MS
@@ -175,10 +176,11 @@ private:
     int len_ = 0;
 };
 
-struct SR {
-    int32_t s;
-    int32_t r;
-};
+inline int32_t sr_s(uint32_t v) { return static_cast<int32_t>(v >> 12); }
+inline int32_t sr_r(uint32_t v) { return static_cast<int32_t>(v & 4095U); }
+inline uint32_t pack_sr(i64 s_m, i64 r_m) {
+    return (static_cast<uint32_t>(s_m) << 12) | static_cast<uint32_t>(r_m);
+}
 
 struct Instance {
     int n = 0;
@@ -187,7 +189,7 @@ struct Instance {
     i64 b_lim = 0;
     i64 q_sum_m = 0;
     std::vector<i64> q_m, o_val, pin_val, pout_val;
-    std::vector<SR> sr;
+    std::vector<uint32_t> sr;
     std::vector<std::vector<int>> adj;
     std::vector<int> indeg;
     std::vector<int> l_orig, r_orig;
@@ -203,10 +205,8 @@ struct State {
     std::vector<int> pos;
     std::vector<i64> prefO;
     std::vector<i64> prefW;
-    std::vector<int> zeroL;
-    std::vector<int> zeroR;
-    std::vector<std::vector<int>> stL;
-    std::vector<std::vector<int>> stR;
+    std::vector<int> slackL;
+    std::vector<int> slackR;
     std::vector<std::array<uint64_t, 8>> prefMask;
     i64 cost = 0;
     i64 g_m = 0;
@@ -219,10 +219,8 @@ struct State {
           pos(ins.n),
           prefO(ins.n + 1, 0),
           prefW(ins.n + 1, 0),
-          zeroL(ins.n + 1, 0),
-          zeroR(ins.n + 1, 0),
-          stL(5, std::vector<int>(ins.n, 0)),
-          stR(5, std::vector<int>(ins.n, 0)),
+          slackL(ins.n, 0),
+          slackR(ins.n, 0),
           prefMask(ins.n + 1) {
         recompute_all();
     }
@@ -231,8 +229,6 @@ struct State {
         int n = inst->n;
         prefO[0] = 0;
         prefW[0] = 0;
-        zeroL[0] = 0;
-        zeroR[0] = 0;
         prefMask[0].fill(0ULL);
         i64 t = inst->l0;
         cost = 0;
@@ -244,12 +240,8 @@ struct State {
             pos[u] = k;
             prefO[k + 1] = prefO[k] + inst->o_val[u];
             prefW[k + 1] = prefW[k] + inst->pin_val[u];
-            int ls = k - inst->l_bound[u];
-            int rs = inst->r_bound[u] - k;
-            zeroL[k + 1] = zeroL[k] + (ls == 0);
-            zeroR[k + 1] = zeroR[k] + (rs == 0);
-            stL[0][k] = ls;
-            stR[0][k] = rs;
+            slackL[k] = k - inst->l_bound[u];
+            slackR[k] = inst->r_bound[u] - k;
             prefMask[k + 1] = prefMask[k];
             prefMask[k + 1][u >> 6] |= (1ULL << (u & 63));
 
@@ -258,17 +250,9 @@ struct State {
 
             if (k + 1 < n) {
                 int v = p[k + 1];
-                const SR& cell = inst->sr[u * n + v];
-                g_m += cell.s;
-                e_m += cell.r;
-            }
-        }
-        for (int j = 1; j < 5; ++j) {
-            int span = 1 << j;
-            int half = span >> 1;
-            for (int i = 0; i + span <= n; ++i) {
-                stL[j][i] = std::min(stL[j - 1][i], stL[j - 1][i + half]);
-                stR[j][i] = std::min(stR[j - 1][i], stR[j - 1][i + half]);
+                uint32_t cell = inst->sr[u * n + v];
+                g_m += sr_s(cell);
+                e_m += sr_r(cell);
             }
         }
     }
@@ -300,57 +284,50 @@ struct State {
 
     inline void delta_ge_swap_blocks(int a, int b, int c, i64& dG, i64& dE) const {
         int n = inst->n;
-        const SR* sr = inst->sr.data();
+        const uint32_t* sr = inst->sr.data();
         dG = 0;
         dE = 0;
         int pa = p[a], pb = p[b], pb1 = p[b + 1], pc = p[c];
         if (a > 0) {
             int pm = p[a - 1];
-            const SR& old1 = sr[pm * n + pa];
-            const SR& new1 = sr[pm * n + pb1];
-            dG += new1.s - old1.s;
-            dE += new1.r - old1.r;
+            uint32_t old1 = sr[pm * n + pa];
+            uint32_t new1 = sr[pm * n + pb1];
+            dG += sr_s(new1) - sr_s(old1);
+            dE += sr_r(new1) - sr_r(old1);
         }
         {
-            const SR& old2 = sr[pb * n + pb1];
-            const SR& new2 = sr[pc * n + pa];
-            dG += new2.s - old2.s;
-            dE += new2.r - old2.r;
+            uint32_t old2 = sr[pb * n + pb1];
+            uint32_t new2 = sr[pc * n + pa];
+            dG += sr_s(new2) - sr_s(old2);
+            dE += sr_r(new2) - sr_r(old2);
         }
         if (c + 1 < n) {
             int pn = p[c + 1];
-            const SR& old3 = sr[pc * n + pn];
-            const SR& new3 = sr[pb * n + pn];
-            dG += new3.s - old3.s;
-            dE += new3.r - old3.r;
+            uint32_t old3 = sr[pc * n + pn];
+            uint32_t new3 = sr[pb * n + pn];
+            dG += sr_s(new3) - sr_s(old3);
+            dE += sr_r(new3) - sr_r(old3);
         }
     }
 
     inline bool can_swap_blocks_window(int a, int b, int c) const {
-        if (zeroR[b + 1] - zeroR[a] > 0) return false;
-        if (zeroL[c + 1] - zeroL[b + 1] > 0) return false;
         int lenA = b - a + 1;
         int lenB = c - b;
-        if (lenB > 1) {
-            if (lenA <= 31) {
-                int j = 31 - __builtin_clz(static_cast<unsigned>(lenA));
-                int minR = std::min(stR[j][a], stR[j][b - (1 << j) + 1]);
-                if (minR < lenB) return false;
-            } else {
-                for (int idx = a; idx <= b; ++idx) {
-                    if (stR[0][idx] < lenB) return false;
-                }
+        const int* __restrict sr = slackR.data();
+        const int* __restrict sl = slackL.data();
+        if (lenA <= lenB) {
+            for (int idx = a; idx <= b; ++idx) {
+                if (sr[idx] < lenB) return false;
             }
-        }
-        if (lenA > 1) {
-            if (lenB <= 31) {
-                int j = 31 - __builtin_clz(static_cast<unsigned>(lenB));
-                int minL = std::min(stL[j][b + 1], stL[j][c - (1 << j) + 1]);
-                if (minL < lenA) return false;
-            } else {
-                for (int idx = b + 1; idx <= c; ++idx) {
-                    if (stL[0][idx] < lenA) return false;
-                }
+            for (int idx = b + 1; idx <= c; ++idx) {
+                if (sl[idx] < lenA) return false;
+            }
+        } else {
+            for (int idx = b + 1; idx <= c; ++idx) {
+                if (sl[idx] < lenA) return false;
+            }
+            for (int idx = a; idx <= b; ++idx) {
+                if (sr[idx] < lenB) return false;
             }
         }
         return true;
@@ -405,36 +382,15 @@ struct State {
     }
 
     void update_range(int a, int c) {
-        int n = inst->n;
-        int old_zl_c1 = zeroL[c + 1];
-        int old_zr_c1 = zeroR[c + 1];
         for (int k = a; k <= c; ++k) {
             int u = p[k];
             pos[u] = k;
             prefO[k + 1] = prefO[k] + inst->o_val[u];
             prefW[k + 1] = prefW[k] + inst->pin_val[u];
-            int ls = k - inst->l_bound[u];
-            int rs = inst->r_bound[u] - k;
-            zeroL[k + 1] = zeroL[k] + (ls == 0);
-            zeroR[k + 1] = zeroR[k] + (rs == 0);
-            stL[0][k] = ls;
-            stR[0][k] = rs;
+            slackL[k] = k - inst->l_bound[u];
+            slackR[k] = inst->r_bound[u] - k;
             prefMask[k + 1] = prefMask[k];
             prefMask[k + 1][u >> 6] |= (1ULL << (u & 63));
-        }
-        int dzl = zeroL[c + 1] - old_zl_c1;
-        int dzr = zeroR[c + 1] - old_zr_c1;
-        if (dzl != 0) for (int k = c + 2; k <= n; ++k) zeroL[k] += dzl;
-        if (dzr != 0) for (int k = c + 2; k <= n; ++k) zeroR[k] += dzr;
-        for (int j = 1; j < 5; ++j) {
-            int span = 1 << j;
-            int half = span >> 1;
-            int lo = std::max(0, a - span + 1);
-            int hi = std::min(n - span, c);
-            for (int i = lo; i <= hi; ++i) {
-                stL[j][i] = std::min(stL[j - 1][i], stL[j - 1][i + half]);
-                stR[j][i] = std::min(stR[j - 1][i], stR[j - 1][i + half]);
-            }
         }
     }
 
@@ -489,43 +445,166 @@ struct State {
             return;
         }
         int n = inst->n;
-        const SR* sr = inst->sr.data();
+        const uint32_t* sr = inst->sr.data();
         int u = p[i], v = p[j];
         dG = 0;
         dE = 0;
         if (i > 0) {
             int pm = p[i - 1];
-            const SR& old1 = sr[pm * n + u];
-            const SR& new1 = sr[pm * n + v];
-            dG += new1.s - old1.s;
-            dE += new1.r - old1.r;
+            uint32_t old1 = sr[pm * n + u];
+            uint32_t new1 = sr[pm * n + v];
+            dG += sr_s(new1) - sr_s(old1);
+            dE += sr_r(new1) - sr_r(old1);
         }
         {
             int pi1 = p[i + 1];
-            const SR& old2 = sr[u * n + pi1];
-            const SR& new2 = sr[v * n + pi1];
-            dG += new2.s - old2.s;
-            dE += new2.r - old2.r;
+            uint32_t old2 = sr[u * n + pi1];
+            uint32_t new2 = sr[v * n + pi1];
+            dG += sr_s(new2) - sr_s(old2);
+            dE += sr_r(new2) - sr_r(old2);
         }
         {
             int pj1 = p[j - 1];
-            const SR& old3 = sr[pj1 * n + v];
-            const SR& new3 = sr[pj1 * n + u];
-            dG += new3.s - old3.s;
-            dE += new3.r - old3.r;
+            uint32_t old3 = sr[pj1 * n + v];
+            uint32_t new3 = sr[pj1 * n + u];
+            dG += sr_s(new3) - sr_s(old3);
+            dE += sr_r(new3) - sr_r(old3);
         }
         if (j + 1 < n) {
             int pn = p[j + 1];
-            const SR& old4 = sr[v * n + pn];
-            const SR& new4 = sr[u * n + pn];
-            dG += new4.s - old4.s;
-            dE += new4.r - old4.r;
+            uint32_t old4 = sr[v * n + pn];
+            uint32_t new4 = sr[u * n + pn];
+            dG += sr_s(new4) - sr_s(old4);
+            dE += sr_r(new4) - sr_r(old4);
         }
     }
 
     void apply_swap_two(int i, int j, i64 dCost, i64 dG, i64 dE) {
         std::swap(p[i], p[j]);
         update_range(i, j);
+        cost += dCost;
+        g_m += dG;
+        e_m += dE;
+    }
+
+    static inline bool check_min_slack_flat(const std::vector<int>& slack, int lo, int hi, int req) {
+        const int* __restrict sl = slack.data();
+        for (int idx = lo; idx <= hi; ++idx) {
+            if (sl[idx] < req) return false;
+        }
+        return true;
+    }
+
+    // Non-adjacent block exchange: A=[a1..b1], M=[b1+1..a2-1], B=[a2..b2] -> B M A.
+    inline i64 delta_cost_swap_nab(int a1, int b1, int a2, int b2) const {
+        if (a2 == b1 + 1) return delta_cost_swap_blocks(a1, b1, b2);
+        i64 oA = prefO[b1 + 1] - prefO[a1];
+        i64 wA = prefW[b1 + 1] - prefW[a1];
+        i64 oM = prefO[a2] - prefO[b1 + 1];
+        i64 wM = prefW[a2] - prefW[b1 + 1];
+        i64 oB = prefO[b2 + 1] - prefO[a2];
+        i64 wB = prefW[b2 + 1] - prefW[a2];
+        return (oB - oA) * wM + oM * (wA - wB) + (oB * wA - oA * wB);
+    }
+
+    inline void delta_ge_swap_nab(int a1, int b1, int a2, int b2, i64& dG, i64& dE) const {
+        if (a2 == b1 + 1) {
+            delta_ge_swap_blocks(a1, b1, b2, dG, dE);
+            return;
+        }
+        int n = inst->n;
+        const uint32_t* sr = inst->sr.data();
+        dG = 0;
+        dE = 0;
+        int pa1 = p[a1], pb1 = p[b1], pmh = p[b1 + 1], pmt = p[a2 - 1], pa2 = p[a2], pb2 = p[b2];
+        if (a1 > 0) {
+            int pl = p[a1 - 1];
+            uint32_t old1 = sr[pl * n + pa1];
+            uint32_t new1 = sr[pl * n + pa2];
+            dG += sr_s(new1) - sr_s(old1);
+            dE += sr_r(new1) - sr_r(old1);
+        }
+        {
+            uint32_t old2 = sr[pb1 * n + pmh];
+            uint32_t new2 = sr[pb2 * n + pmh];
+            dG += sr_s(new2) - sr_s(old2);
+            dE += sr_r(new2) - sr_r(old2);
+        }
+        {
+            uint32_t old3 = sr[pmt * n + pa2];
+            uint32_t new3 = sr[pmt * n + pa1];
+            dG += sr_s(new3) - sr_s(old3);
+            dE += sr_r(new3) - sr_r(old3);
+        }
+        if (b2 + 1 < n) {
+            int pr = p[b2 + 1];
+            uint32_t old4 = sr[pb2 * n + pr];
+            uint32_t new4 = sr[pb1 * n + pr];
+            dG += sr_s(new4) - sr_s(old4);
+            dE += sr_r(new4) - sr_r(old4);
+        }
+    }
+
+    inline bool can_swap_nab_window(int a1, int b1, int a2, int b2) const {
+        if (a2 == b1 + 1) return can_swap_blocks_window(a1, b1, b2);
+        int lenA = b1 - a1 + 1;
+        int lenB = b2 - a2 + 1;
+        if (!check_min_slack_flat(slackR, a1, b1, b2 - b1)) return false;
+        if (!check_min_slack_flat(slackL, a2, b2, a2 - a1)) return false;
+        if (lenB > lenA) {
+            if (!check_min_slack_flat(slackR, b1 + 1, a2 - 1, lenB - lenA)) return false;
+        } else if (lenA > lenB) {
+            if (!check_min_slack_flat(slackL, b1 + 1, a2 - 1, lenA - lenB)) return false;
+        }
+        return true;
+    }
+
+    inline bool can_swap_nab_dag(int a1, int b1, int a2, int b2) const {
+        if (a2 == b1 + 1) return can_swap_blocks_dag(a1, b1, b2);
+        int W = inst->words;
+        uint64_t mb_mask[8];
+        const auto& pm_b21 = prefMask[b2 + 1];
+        const auto& pm_b11 = prefMask[b1 + 1];
+        for (int w = 0; w < W; ++w) mb_mask[w] = pm_b21[w] ^ pm_b11[w];
+        for (int i = a1; i <= b1; ++i) {
+            const auto& du = inst->desc[p[i]];
+            for (int w = 0; w < W; ++w) {
+                if (du[w] & mb_mask[w]) return false;
+            }
+        }
+        uint64_t am_mask[8];
+        const auto& pm_a2 = prefMask[a2];
+        const auto& pm_a1 = prefMask[a1];
+        for (int w = 0; w < W; ++w) am_mask[w] = pm_a2[w] ^ pm_a1[w];
+        for (int j = a2; j <= b2; ++j) {
+            const auto& av = inst->anc[p[j]];
+            for (int w = 0; w < W; ++w) {
+                if (av[w] & am_mask[w]) return false;
+            }
+        }
+        return true;
+    }
+
+    inline bool can_swap_nab(int a1, int b1, int a2, int b2) const {
+        return can_swap_nab_window(a1, b1, a2, b2) && can_swap_nab_dag(a1, b1, a2, b2);
+    }
+
+    void apply_swap_nab(int a1, int b1, int a2, int b2, i64 dCost, i64 dG, i64 dE) {
+        if (a2 == b1 + 1) {
+            apply_swap_blocks(a1, b1, b2, dCost, dG, dE);
+            return;
+        }
+        int lenA = b1 - a1 + 1;
+        int lenB = b2 - a2 + 1;
+        if (lenA == lenB) {
+            std::swap_ranges(p.begin() + a1, p.begin() + (b1 + 1), p.begin() + a2);
+        } else {
+            std::reverse(p.begin() + a1, p.begin() + (b1 + 1));
+            std::reverse(p.begin() + (b1 + 1), p.begin() + a2);
+            std::reverse(p.begin() + a2, p.begin() + (b2 + 1));
+            std::reverse(p.begin() + a1, p.begin() + (b2 + 1));
+        }
+        update_range(a1, b2);
         cost += dCost;
         g_m += dG;
         e_m += dE;
@@ -592,8 +671,35 @@ inline bool sample_cand_move(const State& st, XorShift64& rng, int& a, int& b, i
 }
 
 inline double edge_weff(const Instance& inst, int u, int v, double kappa) {
-    const SR& cell = inst.sr[u * inst.n + v];
-    return kappa * static_cast<double>(cell.s) - 0.002 * static_cast<double>(cell.r);
+    uint32_t cell = inst.sr[u * inst.n + v];
+    return kappa * static_cast<double>(sr_s(cell)) - 0.002 * static_cast<double>(sr_r(cell));
+}
+
+inline int choose_weak_block_start(const State& st, XorShift64& rng, double kappa, int len) {
+    int n = st.inst->n;
+    if ((rng.next_u32() & 1U) == 0) {
+        return static_cast<int>(rng.next_u32() % (n - len + 1));
+    }
+    int best_k = static_cast<int>(rng.next_u32() % (n - 1));
+    double best_w = edge_weff(*st.inst, st.p[best_k], st.p[best_k + 1], kappa);
+    for (int t = 1; t < 3; ++t) {
+        int k = static_cast<int>(rng.next_u32() % (n - 1));
+        double w = edge_weff(*st.inst, st.p[k], st.p[k + 1], kappa);
+        if (w < best_w) {
+            best_w = w;
+            best_k = k;
+        }
+    }
+    double w_left = (best_k > 0) ? edge_weff(*st.inst, st.p[best_k - 1], st.p[best_k], kappa) : 1e18;
+    double w_right = (best_k + 2 < n) ? edge_weff(*st.inst, st.p[best_k + 1], st.p[best_k + 2], kappa) : 1e18;
+    if (w_left < w_right) {
+        if (best_k - len + 1 >= 0) return best_k - len + 1;
+        if (best_k + 1 + len <= n) return best_k + 1;
+        return 0;
+    }
+    if (best_k + 1 + len <= n) return best_k + 1;
+    if (best_k - len + 1 >= 0) return best_k - len + 1;
+    return n - len;
 }
 
 inline bool sample_chain_move(const State& st, XorShift64& rng, double kappa, int& a, int& b, int& c) {
@@ -601,33 +707,7 @@ inline bool sample_chain_move(const State& st, XorShift64& rng, double kappa, in
     if (n < 3) return false;
     int max_L = std::min(6, n - 1);
     int L = 2 + static_cast<int>(rng.next_u32() % (max_L - 1));
-    int a0 = 0;
-    if ((rng.next_u32() & 1U) == 0) {
-        a0 = static_cast<int>(rng.next_u32() % (n - L + 1));
-    } else {
-        int best_k = static_cast<int>(rng.next_u32() % (n - 1));
-        double best_w = edge_weff(*st.inst, st.p[best_k], st.p[best_k + 1], kappa);
-        for (int t = 1; t < 3; ++t) {
-            int k = static_cast<int>(rng.next_u32() % (n - 1));
-            double w = edge_weff(*st.inst, st.p[k], st.p[k + 1], kappa);
-            if (w < best_w) {
-                best_w = w;
-                best_k = k;
-            }
-        }
-        double w_left = (best_k > 0) ? edge_weff(*st.inst, st.p[best_k - 1], st.p[best_k], kappa) : 1e18;
-        double w_right = (best_k + 2 < n) ? edge_weff(*st.inst, st.p[best_k + 1], st.p[best_k + 2], kappa) : 1e18;
-        bool pick_left_end = (w_left < w_right);
-        if (pick_left_end) {
-            if (best_k - L + 1 >= 0) a0 = best_k - L + 1;
-            else if (best_k + 1 + L <= n) a0 = best_k + 1;
-            else a0 = 0;
-        } else {
-            if (best_k + 1 + L <= n) a0 = best_k + 1;
-            else if (best_k - L + 1 >= 0) a0 = best_k - L + 1;
-            else a0 = n - L;
-        }
-    }
+    int a0 = choose_weak_block_start(st, rng, kappa, L);
     int a1 = a0 + L - 1;
     int head = st.p[a0];
     int tail = st.p[a1];
@@ -665,6 +745,314 @@ inline bool sample_chain_move(const State& st, XorShift64& rng, double kappa, in
     return true;
 }
 
+inline bool sample_nab_move(const State& st, XorShift64& rng, double kappa, int& a1, int& b1, int& a2, int& b2) {
+    int n = st.inst->n;
+    if (n < 3) return false;
+    int max_L = std::min(4, n - 1);
+    int lenX = 1 + static_cast<int>(rng.next_u32() % max_L);
+    int lenY = (max_L == 1 || (rng.next_u32() & 1U) == 0)
+                   ? lenX
+                   : (1 + static_cast<int>((lenX + (rng.next_u32() % (max_L - 1))) % max_L));
+    int x0 = choose_weak_block_start(st, rng, kappa, lenX);
+    int x1 = x0 + lenX - 1;
+    int head = st.p[x0];
+    int tail = st.p[x1];
+    const auto& succs = st.inst->top_succ[tail];
+    const auto& preds = st.inst->top_pred[head];
+    if (succs.empty() && preds.empty()) return false;
+    bool use_succ = !succs.empty() && (preds.empty() || (rng.next_u32() & 1U) == 0);
+    if (use_succ) {
+        int v = succs[rng.next_u32() % succs.size()];
+        int iv = st.pos[v];
+        if (iv >= x0 && iv <= x1) return false;
+        if (iv > x1) {
+            a1 = x0;
+            b1 = x1;
+            b2 = iv - 1;
+            a2 = iv - lenY;
+        } else {
+            a1 = iv - lenY;
+            b1 = iv - 1;
+            a2 = x0;
+            b2 = x1;
+        }
+    } else {
+        int v = preds[rng.next_u32() % preds.size()];
+        int iv = st.pos[v];
+        if (iv >= x0 && iv <= x1) return false;
+        if (iv < x0) {
+            a1 = iv + 1;
+            b1 = iv + lenY;
+            a2 = x0;
+            b2 = x1;
+        } else {
+            a1 = x0;
+            b1 = x1;
+            a2 = iv + 1;
+            b2 = iv + lenY;
+        }
+    }
+    return (a1 >= 0 && b2 < n && a1 <= b1 && b1 < a2 && a2 <= b2);
+}
+
+inline bool hungarian_max_24(int K, const double W[24][24], int col_for_row[24]) {
+    constexpr double NEG_INF = -1e16;
+    double C[25][25];
+    for (int i = 1; i <= K; ++i) {
+        double rmax = -1e30;
+        for (int j = 1; j <= K; ++j) {
+            if (W[i - 1][j - 1] > rmax) rmax = W[i - 1][j - 1];
+        }
+        if (rmax <= NEG_INF * 0.5) return false;
+        for (int j = 1; j <= K; ++j) {
+            double v = W[i - 1][j - 1];
+            C[i][j] = (v <= NEG_INF * 0.5) ? 1e12 : (rmax - v);
+        }
+    }
+    double u[25] = {}, v[25] = {}, minv[25];
+    int p[25] = {}, way[25] = {};
+    bool used[25];
+    for (int i = 1; i <= K; ++i) {
+        p[0] = i;
+        int j0 = 0;
+        for (int j = 0; j <= K; ++j) {
+            minv[j] = 1e30;
+            used[j] = false;
+        }
+        do {
+            used[j0] = true;
+            int i0 = p[j0], j1 = 0;
+            double delta = 1e30;
+            for (int j = 1; j <= K; ++j) {
+                if (!used[j]) {
+                    double cur = C[i0][j] - u[i0] - v[j];
+                    if (cur < minv[j]) {
+                        minv[j] = cur;
+                        way[j] = j0;
+                    }
+                    if (minv[j] < delta) {
+                        delta = minv[j];
+                        j1 = j;
+                    }
+                }
+            }
+            for (int j = 0; j <= K; ++j) {
+                if (used[j]) {
+                    u[p[j]] += delta;
+                    v[j] -= delta;
+                } else {
+                    minv[j] -= delta;
+                }
+            }
+            j0 = j1;
+        } while (p[j0] != 0);
+        do {
+            int j1 = way[j0];
+            p[j0] = p[j1];
+            j0 = j1;
+        } while (j0 != 0);
+    }
+    for (int j = 1; j <= K; ++j) {
+        if (p[j] <= 0 || W[p[j] - 1][j - 1] <= NEG_INF * 0.5) return false;
+        col_for_row[p[j] - 1] = j - 1;
+    }
+    return true;
+}
+
+bool try_antichain_lapjv(State& st, XorShift64& rng, double cur_kappa, double inv_b,
+                         double cost_mult, double noise_amp, double tau_accept,
+                         bool weak_bias, bool enforce_b_lim, uint64_t& out_cycles) {
+    const Instance& inst = *st.inst;
+    int n = inst.n;
+    if (n < 12) return false;
+    constexpr int KMAX = 24;
+    int slots[KMAX], agents[KMAX], K = 0;
+    std::array<uint64_t, 8> forbid{};
+    int W_words = inst.words;
+    const uint32_t* sr = inst.sr.data();
+
+    auto inc_score = [&](int idx) -> double {
+        int a = st.p[idx - 1], u = st.p[idx], b = st.p[idx + 1];
+        uint32_t c1 = sr[a * n + u], c2 = sr[u * n + b];
+        return cur_kappa * (static_cast<double>(sr_s(c1) + sr_s(c2)) * 0.001)
+             - 0.002 * (static_cast<double>(sr_r(c1) + sr_r(c2)) * 0.001);
+    };
+
+    for (int tries = 0; K < KMAX && tries < 140; ++tries) {
+        int idx = 1 + static_cast<int>(rng.next_u32() % (n - 2));
+        if (weak_bias) {
+            int idx2 = 1 + static_cast<int>(rng.next_u32() % (n - 2));
+            if (inc_score(idx2) < inc_score(idx)) idx = idx2;
+        }
+        bool near = false;
+        for (int r = 0; r < K; ++r) {
+            int d = slots[r] - idx;
+            if (d >= -1 && d <= 1) {
+                near = true;
+                break;
+            }
+        }
+        if (near) continue;
+        int u = st.p[idx];
+        if ((forbid[u >> 6] >> (u & 63)) & 1ULL) continue;
+        slots[K++] = idx;
+        for (int w = 0; w < W_words; ++w) {
+            forbid[w] |= inst.anc[u][w] | inst.desc[u][w];
+        }
+        forbid[u >> 6] |= (1ULL << (u & 63));
+    }
+    if (K < 4) return false;
+    std::sort(slots, slots + K);
+
+    std::array<uint64_t, 8> selMask{};
+    for (int b = 0; b < K; ++b) {
+        agents[b] = st.p[slots[b]];
+        selMask[agents[b] >> 6] |= (1ULL << (agents[b] & 63));
+    }
+
+    std::array<uint64_t, 8> fixed_before[KMAX], fixed_after[KMAX];
+    i64 base_locG[KMAX], base_locE[KMAX];
+    for (int b = 0; b < K; ++b) {
+        int s = slots[b];
+        int u = agents[b];
+        int prev = st.p[s - 1], next = st.p[s + 1];
+        uint32_t c1 = sr[prev * n + u], c2 = sr[u * n + next];
+        base_locG[b] = static_cast<i64>(sr_s(c1) + sr_s(c2));
+        base_locE[b] = static_cast<i64>(sr_r(c1) + sr_r(c2));
+        for (int w = 0; w < W_words; ++w) {
+            fixed_before[b][w] = st.prefMask[s][w] & ~selMask[w];
+            fixed_after[b][w] = (st.prefMask[n][w] ^ st.prefMask[s + 1][w]) & ~selMask[w];
+        }
+    }
+
+    double W[KMAX][KMAX];
+    constexpr double NEG_INF = -1e18;
+    for (int a = 0; a < K; ++a) {
+        int u = agents[a];
+        i64 sa_prefO = st.prefO[slots[a]];
+        i64 sa_prefW1 = st.prefW[slots[a] + 1];
+        i64 ou = inst.o_val[u], pu = inst.pin_val[u];
+        const auto& du = inst.desc[u];
+        const auto& au = inst.anc[u];
+        for (int b = 0; b < K; ++b) {
+            int s = slots[b];
+            if (s < inst.l_bound[u] || s > inst.r_bound[u]) {
+                W[a][b] = NEG_INF;
+                continue;
+            }
+            uint64_t hit = 0;
+            for (int w = 0; w < W_words; ++w) {
+                hit |= (du[w] & fixed_before[b][w]) | (au[w] & fixed_after[b][w]);
+            }
+            if (hit) {
+                W[a][b] = NEG_INF;
+                continue;
+            }
+            int prev = st.p[s - 1], next = st.p[s + 1];
+            uint32_t c1 = sr[prev * n + u], c2 = sr[u * n + next];
+            i64 dG_ab = static_cast<i64>(sr_s(c1) + sr_s(c2)) - base_locG[b];
+            i64 dE_ab = static_cast<i64>(sr_r(c1) + sr_r(c2)) - base_locE[b];
+            i64 lin_dc = pu * (st.prefO[s] - sa_prefO) + ou * (sa_prefW1 - st.prefW[s + 1]);
+            double val = cur_kappa * (static_cast<double>(dG_ab) * 0.001)
+                       - 0.000002 * static_cast<double>(dE_ab)
+                       - cost_mult * (static_cast<double>(lin_dc) * inv_b);
+            if (noise_amp > 0.0 && a != b) {
+                double u_rand = (static_cast<int>(rng.next_u32() & 2047U) - 1024) * (1.0 / 1024.0);
+                val += noise_amp * u_rand;
+            }
+            W[a][b] = val;
+        }
+    }
+
+    int col_for_row[KMAX];
+    if (!hungarian_max_24(K, W, col_for_row)) return false;
+
+    int row_for_col[KMAX];
+    bool has_move = false;
+    for (int a = 0; a < K; ++a) {
+        row_for_col[col_for_row[a]] = a;
+        if (col_for_row[a] != a) has_move = true;
+    }
+    if (!has_move) return false;
+
+    bool visited[KMAX] = {};
+    bool any_applied = false;
+    for (int start = 0; start < K; ++start) {
+        if (visited[start] || col_for_row[start] == start) continue;
+        int b_list[KMAX], L = 0;
+        int cur = start;
+        while (!visited[cur]) {
+            visited[cur] = true;
+            b_list[L++] = cur;
+            cur = col_for_row[cur];
+        }
+        std::sort(b_list, b_list + L);
+
+        int old_u[KMAX], new_u[KMAX];
+        i64 dG = 0, dE = 0;
+        i64 c_prefO[KMAX], c_suffW[KMAX];
+        i64 acc_o = 0;
+        for (int r = 0; r < L; ++r) {
+            int b = b_list[r];
+            int s = slots[b];
+            old_u[r] = st.p[s];
+            new_u[r] = agents[row_for_col[b]];
+            c_prefO[r] = acc_o;
+            acc_o += inst.o_val[old_u[r]];
+
+            int prev = st.p[s - 1], next = st.p[s + 1];
+            uint32_t old1 = sr[prev * n + old_u[r]], old2 = sr[old_u[r] * n + next];
+            uint32_t new1 = sr[prev * n + new_u[r]], new2 = sr[new_u[r] * n + next];
+            dG += static_cast<i64>(sr_s(new1) + sr_s(new2)) - static_cast<i64>(sr_s(old1) + sr_s(old2));
+            dE += static_cast<i64>(sr_r(new1) + sr_r(new2)) - static_cast<i64>(sr_r(old1) + sr_r(old2));
+        }
+        i64 acc_w = 0;
+        for (int r = L - 1; r >= 0; --r) {
+            c_suffW[r] = acc_w;
+            acc_w += inst.pin_val[old_u[r]];
+        }
+
+        i64 dCost = 0;
+        for (int r = 0; r < L; ++r) {
+            int s = slots[b_list[r]];
+            i64 fixedO_before = st.prefO[s] - c_prefO[r];
+            i64 fixedW_after = (st.prefW[n] - st.prefW[s + 1]) - c_suffW[r];
+            dCost += (inst.pin_val[new_u[r]] - inst.pin_val[old_u[r]]) * fixedO_before
+                   + (inst.o_val[new_u[r]] - inst.o_val[old_u[r]]) * fixedW_after;
+        }
+        for (int q = 0; q < L; ++q) {
+            for (int r = q + 1; r < L; ++r) {
+                dCost += inst.o_val[new_u[q]] * inst.pin_val[new_u[r]]
+                       - inst.o_val[old_u[q]] * inst.pin_val[old_u[r]];
+            }
+        }
+
+        if (enforce_b_lim && st.cost + dCost > inst.b_lim) continue;
+
+        i64 qg0 = inst.q_sum_m + st.g_m;
+        i64 qg1 = qg0 + dG;
+        double l0 = (qg0 > 0) ? std::log(static_cast<double>(qg0) * 0.001) : -1e18;
+        double l1 = (qg1 > 0) ? std::log(static_cast<double>(qg1) * 0.001) : -1e18;
+        double d_true = (l1 - l0) - static_cast<double>(dCost) * inv_b - 0.000002 * static_cast<double>(dE);
+        if (d_true <= -tau_accept + 1e-13) continue;
+
+        for (int r = 0; r < L; ++r) {
+            st.p[slots[b_list[r]]] = new_u[r];
+        }
+        st.cost += dCost;
+        st.g_m += dG;
+        st.e_m += dE;
+        st.update_range(slots[b_list[0]], slots[b_list[L - 1]]);
+        ++out_cycles;
+        any_applied = true;
+    }
+    return any_applied;
+}
+
+inline double fast_log1p_small(double x) {
+    return x * (60.0 + x * (60.0 + 11.0 * x)) / (60.0 + x * (90.0 + x * (36.0 + 3.0 * x)));
+}
+
 inline double eval_true_obj(const Instance& inst, i64 cost, i64 g_m, i64 e_m, double inv_b) {
     i64 qg_m = inst.q_sum_m + g_m;
     double log_qg = (qg_m > 0) ? std::log(static_cast<double>(qg_m) * 0.001) : -1e18;
@@ -679,6 +1067,38 @@ inline double eval_phi(const Instance& inst, i64 cost, i64 g_m, i64 e_m, double 
     return base;
 }
 
+inline void eval_sa_delta(const Instance& inst, i64 cur_cost, i64 cur_qg_m, double inv_cur_qg,
+                          double cur_log_qg, i64 dCost, i64 dG, i64 dE,
+                          double inv_b, double cur_rho,
+                          double& out_d_log_qg, double& out_d_true, double& out_dphi) {
+    double d_log_qg = 0.0;
+    if (dG != 0) {
+        i64 cand_qg_m = cur_qg_m + dG;
+        if (cur_qg_m > 0 && cand_qg_m > 0) {
+            double x = static_cast<double>(dG) * inv_cur_qg;
+            if (x > -0.05 && x < 0.05) {
+                d_log_qg = fast_log1p_small(x);
+            } else {
+                d_log_qg = std::log(static_cast<double>(cand_qg_m) * 0.001) - cur_log_qg;
+            }
+        } else {
+            double new_lq = (cand_qg_m > 0) ? std::log(static_cast<double>(cand_qg_m) * 0.001) : -1e18;
+            d_log_qg = new_lq - cur_log_qg;
+        }
+    }
+    double d_true = d_log_qg - static_cast<double>(dCost) * inv_b - 0.000002 * static_cast<double>(dE);
+    double dphi = d_true;
+    i64 cand_cost = cur_cost + dCost;
+    if (cur_cost > inst.b_lim || cand_cost > inst.b_lim) {
+        i64 cur_over = (cur_cost > inst.b_lim) ? (cur_cost - inst.b_lim) : 0;
+        i64 cand_over = (cand_cost > inst.b_lim) ? (cand_cost - inst.b_lim) : 0;
+        dphi -= cur_rho * (static_cast<double>(cand_over - cur_over) * inv_b);
+    }
+    out_d_log_qg = d_log_qg;
+    out_d_true = d_true;
+    out_dphi = dphi;
+}
+
 #ifdef TEST_DELTAS
 int run_delta_tests(State& st, int num_moves) {
     int n = st.inst->n;
@@ -691,8 +1111,8 @@ int run_delta_tests(State& st, int num_moves) {
     int feas_applied = 0;
 
     for (int step = 0; step < num_moves; ++step) {
-        int kind = step % 3;
-        if (kind != 1) {
+        int kind = step % 5;
+        if (kind == 0 || kind == 2) {
             int a = 0, b = 0, c = 0;
             if (kind == 0) {
                 a = static_cast<int>(rng.next_u32() % (n - 1));
@@ -716,9 +1136,9 @@ int run_delta_tests(State& st, int num_moves) {
                 full_cost += st.inst->pin_val[u] * t + st.inst->pout_val[u] * st.inst->o_val[u];
                 t += st.inst->o_val[u];
                 if (k + 1 < n) {
-                    const SR& cell = st.inst->sr[u * n + st.p[k + 1]];
-                    full_g += cell.s;
-                    full_e += cell.r;
+                    uint32_t cell = st.inst->sr[u * n + st.p[k + 1]];
+                    full_g += sr_s(cell);
+                    full_e += sr_r(cell);
                 }
             }
             bool feas_full = State::validate_perm_from_scratch(*st.inst, st.p);
@@ -735,7 +1155,7 @@ int run_delta_tests(State& st, int num_moves) {
             } else {
                 ++feas_applied;
             }
-        } else {
+        } else if (kind == 1) {
             int i = 0, j = 0;
             sample_swap_two_move(n, rng, i, j);
 
@@ -753,9 +1173,9 @@ int run_delta_tests(State& st, int num_moves) {
                 full_cost += st.inst->pin_val[u] * t + st.inst->pout_val[u] * st.inst->o_val[u];
                 t += st.inst->o_val[u];
                 if (k + 1 < n) {
-                    const SR& cell = st.inst->sr[u * n + st.p[k + 1]];
-                    full_g += cell.s;
-                    full_e += cell.r;
+                    uint32_t cell = st.inst->sr[u * n + st.p[k + 1]];
+                    full_g += sr_s(cell);
+                    full_e += sr_r(cell);
                 }
             }
             bool feas_full = State::validate_perm_from_scratch(*st.inst, st.p);
@@ -765,6 +1185,58 @@ int run_delta_tests(State& st, int num_moves) {
             }
             if (!feas_fast) {
                 st.apply_swap_two(i, j, -dCost, -dG, -dE);
+            } else {
+                ++feas_applied;
+            }
+        } else {
+            int a1 = 0, b1 = 0, a2 = 0, b2 = 0;
+            if (kind == 3) {
+                if (n < 3) continue;
+                int p0 = static_cast<int>(rng.next_u32() % (n - 1));
+                int p1 = p0 + 1 + static_cast<int>(rng.next_u32() % (n - 1 - p0));
+                int lenA = 1 + static_cast<int>(rng.next_u32() % std::min(6, p1 - p0));
+                b1 = p0 + lenA - 1;
+                a1 = p0;
+                int maxB = p1 - b1;
+                int lenB = 1 + static_cast<int>(rng.next_u32() % std::min(6, maxB));
+                b2 = p1;
+                a2 = b2 - lenB + 1;
+            } else {
+                if (!sample_nab_move(st, rng, 1e-4, a1, b1, a2, b2)) continue;
+            }
+
+            bool feas_fast = st.can_swap_nab(a1, b1, a2, b2);
+            i64 dCost = st.delta_cost_swap_nab(a1, b1, a2, b2);
+            i64 dG = 0, dE = 0;
+            st.delta_ge_swap_nab(a1, b1, a2, b2, dG, dE);
+
+            i64 old_cost = st.cost, old_g = st.g_m, old_e = st.e_m;
+            st.apply_swap_nab(a1, b1, a2, b2, dCost, dG, dE);
+
+            i64 t = st.inst->l0, full_cost = 0, full_g = 0, full_e = 0;
+            for (int k = 0; k < n; ++k) {
+                int u = st.p[k];
+                full_cost += st.inst->pin_val[u] * t + st.inst->pout_val[u] * st.inst->o_val[u];
+                t += st.inst->o_val[u];
+                if (k + 1 < n) {
+                    uint32_t cell = st.inst->sr[u * n + st.p[k + 1]];
+                    full_g += sr_s(cell);
+                    full_e += sr_r(cell);
+                }
+            }
+            bool feas_full = State::validate_perm_from_scratch(*st.inst, st.p);
+            if (old_cost + dCost != full_cost || old_g + dG != full_g ||
+                old_e + dE != full_e || feas_fast != feas_full) {
+                ++mismatches;
+            }
+            if (!feas_fast) {
+                int lenA = b1 - a1 + 1;
+                int lenB = b2 - a2 + 1;
+                int ra1 = a1, rb1 = a1 + lenB - 1, ra2 = b2 - lenA + 1, rb2 = b2;
+                i64 rdCost = st.delta_cost_swap_nab(ra1, rb1, ra2, rb2);
+                i64 rdG = 0, rdE = 0;
+                st.delta_ge_swap_nab(ra1, rb1, ra2, rb2, rdG, rdE);
+                st.apply_swap_nab(ra1, rb1, ra2, rb2, rdCost, rdG, rdE);
             } else {
                 ++feas_applied;
             }
@@ -791,8 +1263,8 @@ int run_feas_tests(State& st, int num_moves) {
     int feas_applied = 0;
 
     for (int step = 0; step < num_moves; ++step) {
-        int kind = step % 3;
-        if (kind != 1) {
+        int kind = step % 5;
+        if (kind == 0 || kind == 2) {
             int a = 0, b = 0, c = 0;
             if (kind == 0) {
                 sample_block_move(n, rng, a, b, c);
@@ -811,7 +1283,7 @@ int run_feas_tests(State& st, int num_moves) {
                 st.apply_swap_blocks(a, b, c, dCost, dG, dE);
                 ++feas_applied;
             }
-        } else {
+        } else if (kind == 1) {
             int i = 0, j = 0;
             sample_swap_two_move(n, rng, i, j);
             bool feas_fast = st.can_swap_two(i, j);
@@ -824,6 +1296,37 @@ int run_feas_tests(State& st, int num_moves) {
                 i64 dG = 0, dE = 0;
                 st.delta_ge_swap_two(i, j, dG, dE);
                 st.apply_swap_two(i, j, dCost, dG, dE);
+                ++feas_applied;
+            }
+        } else {
+            int a1 = 0, b1 = 0, a2 = 0, b2 = 0;
+            if (kind == 3) {
+                if (n < 3) continue;
+                int p0 = static_cast<int>(rng.next_u32() % (n - 1));
+                int p1 = p0 + 1 + static_cast<int>(rng.next_u32() % (n - 1 - p0));
+                int lenA = 1 + static_cast<int>(rng.next_u32() % std::min(6, p1 - p0));
+                b1 = p0 + lenA - 1;
+                a1 = p0;
+                int maxB = p1 - b1;
+                int lenB = 1 + static_cast<int>(rng.next_u32() % std::min(6, maxB));
+                b2 = p1;
+                a2 = b2 - lenB + 1;
+            } else {
+                if (!sample_nab_move(st, rng, 1e-4, a1, b1, a2, b2)) continue;
+            }
+            bool feas_fast = st.can_swap_nab(a1, b1, a2, b2);
+            std::vector<int> p_copy = st.p;
+            int out_idx = a1;
+            for (int idx = a2; idx <= b2; ++idx) p_copy[out_idx++] = st.p[idx];
+            for (int idx = b1 + 1; idx < a2; ++idx) p_copy[out_idx++] = st.p[idx];
+            for (int idx = a1; idx <= b1; ++idx) p_copy[out_idx++] = st.p[idx];
+            bool feas_full = State::validate_perm_from_scratch(*st.inst, p_copy);
+            if (feas_fast != feas_full) ++mismatches;
+            if (feas_fast) {
+                i64 dCost = st.delta_cost_swap_nab(a1, b1, a2, b2);
+                i64 dG = 0, dE = 0;
+                st.delta_ge_swap_nab(a1, b1, a2, b2, dG, dE);
+                st.apply_swap_nab(a1, b1, a2, b2, dCost, dG, dE);
                 ++feas_applied;
             }
         }
@@ -950,22 +1453,22 @@ bool repair_cost_descent(State& st, XorShift64& rng, const std::vector<Move>& al
                 shuffle_vec(splits);
                 for (int b : splits) {
                     if (dl.past(limit_ms) || dl.safety_hit()) return false;
-                    if (st.stR[0][b] <= 0 || st.stL[0][b + 1] <= 0) continue;
+                    if (st.slackR[b] <= 0 || st.slackL[b + 1] <= 0) continue;
                     int maxA = std::min(64, b + 1);
                     int maxB = std::min(64, n - 1 - b);
-                    int min_r_A = st.stR[0][b];
+                    int min_r_A = st.slackR[b];
                     i64 best_dc = 0;
                     int best_a = -1, best_c = -1;
                     for (int lenA = 1; lenA <= maxA; ++lenA) {
                         int a = b - lenA + 1;
-                        if (st.stR[0][a] < min_r_A) min_r_A = st.stR[0][a];
+                        if (st.slackR[a] < min_r_A) min_r_A = st.slackR[a];
                         if (min_r_A == 0) break;
                         int limB = std::min(maxB, min_r_A);
-                        int min_l_B = st.stL[0][b + 1];
+                        int min_l_B = st.slackL[b + 1];
                         for (int lenB = 1; lenB <= limB; ++lenB) {
                             if (timed_out()) return false;
                             int c = b + lenB;
-                            if (st.stL[0][c] < min_l_B) min_l_B = st.stL[0][c];
+                            if (st.slackL[c] < min_l_B) min_l_B = st.slackL[c];
                             if (min_l_B < lenA) break;
                             i64 dCost = st.delta_cost_swap_blocks(a, b, c);
                             if (dCost < best_dc && st.can_swap_blocks_dag(a, b, c)) {
@@ -1040,16 +1543,16 @@ int main(int argc, char** argv) {
         inst.q_sum_m += inst.q_m[i];
     }
 
-    inst.sr.resize(n * n);
+    inst.sr.assign(n * n, 0U);
     for (int i = 0; i < n * n; ++i) {
         i64 v = 0;
         sc.next_milli(v);
-        inst.sr[i].s = static_cast<int32_t>(v);
+        inst.sr[i] = static_cast<uint32_t>(v) << 12;
     }
     for (int i = 0; i < n * n; ++i) {
         i64 v = 0;
         sc.next_milli(v);
-        inst.sr[i].r = static_cast<int32_t>(v);
+        inst.sr[i] |= static_cast<uint32_t>(v);
     }
 
     int m = 0;
@@ -1160,8 +1663,8 @@ int main(int argc, char** argv) {
             for (int v = 0; v < n; ++v) {
                 if (v == u) continue;
                 if ((inst.anc[u][v >> 6] >> (v & 63)) & 1ULL) continue;
-                const SR& cell = inst.sr[u * n + v];
-                double val = static_cast<double>(cell.s) * 0.001 - old_r_weight * (static_cast<double>(cell.r) * 0.001);
+                uint32_t cell = inst.sr[u * n + v];
+                double val = static_cast<double>(sr_s(cell)) * 0.001 - old_r_weight * (static_cast<double>(sr_r(cell)) * 0.001);
                 oc.push_back({val, v});
             }
             int k_old = std::min(12, static_cast<int>(oc.size()));
@@ -1176,8 +1679,8 @@ int main(int argc, char** argv) {
             for (int v = 0; v < n; ++v) {
                 if (v == u) continue;
                 if ((inst.desc[u][v >> 6] >> (v & 63)) & 1ULL) continue;
-                const SR& cell = inst.sr[v * n + u];
-                double val = static_cast<double>(cell.s) * 0.001 - old_r_weight * (static_cast<double>(cell.r) * 0.001);
+                uint32_t cell = inst.sr[v * n + u];
+                double val = static_cast<double>(sr_s(cell)) * 0.001 - old_r_weight * (static_cast<double>(sr_r(cell)) * 0.001);
                 oc.push_back({val, v});
             }
             int kp_old = std::min(12, static_cast<int>(oc.size()));
@@ -1190,40 +1693,155 @@ int main(int argc, char** argv) {
         }
     }
 
-    auto rebuild_cand_lists = [&](double kappa) {
+    double inv_b = 1.0 / static_cast<double>(inst.b_lim);
+    std::vector<int> seen_s_stamp(n, 0), seen_p_stamp(n, 0);
+    int stamp_id = 0;
+
+    auto rebuild_cand_lists = [&](double kappa, const State* st_ptr = nullptr, double cost_w = 0.0) {
         inst.top_succ.assign(n, {});
         inst.top_pred.assign(n, {});
         std::vector<std::pair<double, int>> cands;
+        std::vector<std::pair<double, int>> dcands;
         cands.reserve(n);
+        if (st_ptr) dcands.reserve(n);
         for (int u = 0; u < n; ++u) {
-            inst.top_succ[u] = old_succ12[u];
-            cands.clear();
-            for (int v = 0; v < n; ++v) {
-                if (!inst.adj_ok[u * n + v]) continue;
-                const SR& cell = inst.sr[u * n + v];
-                double val = kappa * (static_cast<double>(cell.s) * 0.001) - 0.002 * (static_cast<double>(cell.r) * 0.001);
-                cands.push_back({val, v});
-            }
-            int keep = std::min(12, static_cast<int>(cands.size()));
-            if (keep > 0) {
-                std::partial_sort(cands.begin(), cands.begin() + keep, cands.end(),
-                                  [](const auto& a, const auto& b) { return a.first > b.first; });
-                for (int k = 0; k < keep; ++k) inst.top_succ[u].push_back(cands[k].second);
+            if (!st_ptr) {
+                inst.top_succ[u] = old_succ12[u];
+                cands.clear();
+                for (int v = 0; v < n; ++v) {
+                    if (!inst.adj_ok[u * n + v]) continue;
+                    uint32_t cell = inst.sr[u * n + v];
+                    double val = kappa * (static_cast<double>(sr_s(cell)) * 0.001) - 0.002 * (static_cast<double>(sr_r(cell)) * 0.001);
+                    cands.push_back({val, v});
+                }
+                int keep = std::min(12, static_cast<int>(cands.size()));
+                if (keep > 0) {
+                    std::partial_sort(cands.begin(), cands.begin() + keep, cands.end(),
+                                      [](const auto& a, const auto& b) { return a.first > b.first; });
+                    for (int k = 0; k < keep; ++k) inst.top_succ[u].push_back(cands[k].second);
+                }
+
+                inst.top_pred[u] = old_pred12[u];
+                cands.clear();
+                for (int v = 0; v < n; ++v) {
+                    if (!inst.adj_ok[v * n + u]) continue;
+                    uint32_t cell = inst.sr[v * n + u];
+                    double val = kappa * (static_cast<double>(sr_s(cell)) * 0.001) - 0.002 * (static_cast<double>(sr_r(cell)) * 0.001);
+                    cands.push_back({val, v});
+                }
+                int keep_p = std::min(12, static_cast<int>(cands.size()));
+                if (keep_p > 0) {
+                    std::partial_sort(cands.begin(), cands.begin() + keep_p, cands.end(),
+                                      [](const auto& a, const auto& b) { return a.first > b.first; });
+                    for (int k = 0; k < keep_p; ++k) inst.top_pred[u].push_back(cands[k].second);
+                }
+                continue;
             }
 
-            inst.top_pred[u] = old_pred12[u];
+            ++stamp_id;
+            int iu = st_ptr->pos[u];
+            i64 ou = inst.o_val[u], pu = inst.pin_val[u];
+
+            int k_o = std::min(12, static_cast<int>(old_succ12[u].size()));
+            for (int k = 0; k < k_o; ++k) {
+                int v = old_succ12[u][k];
+                inst.top_succ[u].push_back(v);
+                seen_s_stamp[v] = stamp_id;
+            }
             cands.clear();
+            dcands.clear();
+            for (int v = 0; v < n; ++v) {
+                if (!inst.adj_ok[u * n + v]) continue;
+                uint32_t cell = inst.sr[u * n + v];
+                double sr_sc = kappa * (static_cast<double>(sr_s(cell)) * 0.001) - 0.002 * (static_cast<double>(sr_r(cell)) * 0.001);
+                if (seen_s_stamp[v] != stamp_id) cands.push_back({sr_sc, v});
+                int iv = st_ptr->pos[v];
+                if (iv != iu - 1 && iv != iu) {
+                    i64 dc = 0;
+                    bool ok_w = false;
+                    if (iu < iv) {
+                        ok_w = (iv - 1 <= inst.r_bound[u]);
+                        dc = pu * (st_ptr->prefO[iv] - st_ptr->prefO[iu + 1]) - ou * (st_ptr->prefW[iv] - st_ptr->prefW[iu + 1]);
+                    } else {
+                        ok_w = (iv >= inst.l_bound[u]);
+                        dc = ou * (st_ptr->prefW[iu] - st_ptr->prefW[iv]) - pu * (st_ptr->prefO[iu] - st_ptr->prefO[iv]);
+                    }
+                    if (ok_w) dcands.push_back({sr_sc - cost_w * (static_cast<double>(dc) * inv_b), v});
+                }
+            }
+            int keep_sr = std::min(6, static_cast<int>(cands.size()));
+            if (keep_sr > 0) {
+                std::partial_sort(cands.begin(), cands.begin() + keep_sr, cands.end(),
+                                  [](const auto& a, const auto& b) { return a.first > b.first; });
+                for (int k = 0; k < keep_sr; ++k) {
+                    int v = cands[k].second;
+                    inst.top_succ[u].push_back(v);
+                    seen_s_stamp[v] = stamp_id;
+                }
+            }
+            if (!dcands.empty()) {
+                int take_dc = std::min(static_cast<int>(dcands.size()), 12);
+                std::partial_sort(dcands.begin(), dcands.begin() + take_dc, dcands.end(),
+                                  [](const auto& a, const auto& b) { return a.first > b.first; });
+                int added = 0;
+                for (int k = 0; k < take_dc && added < 6 && static_cast<int>(inst.top_succ[u].size()) < 24; ++k) {
+                    int v = dcands[k].second;
+                    if (seen_s_stamp[v] == stamp_id) continue;
+                    inst.top_succ[u].push_back(v);
+                    seen_s_stamp[v] = stamp_id;
+                    ++added;
+                }
+            }
+
+            int kp_o = std::min(12, static_cast<int>(old_pred12[u].size()));
+            for (int k = 0; k < kp_o; ++k) {
+                int v = old_pred12[u][k];
+                inst.top_pred[u].push_back(v);
+                seen_p_stamp[v] = stamp_id;
+            }
+            cands.clear();
+            dcands.clear();
             for (int v = 0; v < n; ++v) {
                 if (!inst.adj_ok[v * n + u]) continue;
-                const SR& cell = inst.sr[v * n + u];
-                double val = kappa * (static_cast<double>(cell.s) * 0.001) - 0.002 * (static_cast<double>(cell.r) * 0.001);
-                cands.push_back({val, v});
+                uint32_t cell = inst.sr[v * n + u];
+                double sr_sc = kappa * (static_cast<double>(sr_s(cell)) * 0.001) - 0.002 * (static_cast<double>(sr_r(cell)) * 0.001);
+                if (seen_p_stamp[v] != stamp_id) cands.push_back({sr_sc, v});
+                int iv = st_ptr->pos[v];
+                if (iv != iu + 1 && iv != iu) {
+                    i64 dc = 0;
+                    bool ok_w = false;
+                    if (iu < iv) {
+                        ok_w = (iv <= inst.r_bound[u]);
+                        dc = pu * (st_ptr->prefO[iv + 1] - st_ptr->prefO[iu + 1]) - ou * (st_ptr->prefW[iv + 1] - st_ptr->prefW[iu + 1]);
+                    } else {
+                        ok_w = (iv + 1 >= inst.l_bound[u]);
+                        dc = ou * (st_ptr->prefW[iu] - st_ptr->prefW[iv + 1]) - pu * (st_ptr->prefO[iu] - st_ptr->prefO[iv + 1]);
+                    }
+                    if (ok_w) dcands.push_back({sr_sc - cost_w * (static_cast<double>(dc) * inv_b), v});
+                }
             }
-            int keep_p = std::min(12, static_cast<int>(cands.size()));
-            if (keep_p > 0) {
-                std::partial_sort(cands.begin(), cands.begin() + keep_p, cands.end(),
+            int keep_psr = std::min(6, static_cast<int>(cands.size()));
+            if (keep_psr > 0) {
+                std::partial_sort(cands.begin(), cands.begin() + keep_psr, cands.end(),
                                   [](const auto& a, const auto& b) { return a.first > b.first; });
-                for (int k = 0; k < keep_p; ++k) inst.top_pred[u].push_back(cands[k].second);
+                for (int k = 0; k < keep_psr; ++k) {
+                    int v = cands[k].second;
+                    inst.top_pred[u].push_back(v);
+                    seen_p_stamp[v] = stamp_id;
+                }
+            }
+            if (!dcands.empty()) {
+                int take_pdc = std::min(static_cast<int>(dcands.size()), 12);
+                std::partial_sort(dcands.begin(), dcands.begin() + take_pdc, dcands.end(),
+                                  [](const auto& a, const auto& b) { return a.first > b.first; });
+                int added = 0;
+                for (int k = 0; k < take_pdc && added < 6 && static_cast<int>(inst.top_pred[u].size()) < 24; ++k) {
+                    int v = dcands[k].second;
+                    if (seen_p_stamp[v] == stamp_id) continue;
+                    inst.top_pred[u].push_back(v);
+                    seen_p_stamp[v] = stamp_id;
+                    ++added;
+                }
             }
         }
     };
@@ -1298,9 +1916,9 @@ int main(int argc, char** argv) {
             t += inst.o_val[u];
             if (k + 1 < n) {
                 int v = perm[k + 1];
-                const SR& cell = inst.sr[u * n + v];
-                out_g_m += cell.s;
-                out_e_m += cell.r;
+                uint32_t cell = inst.sr[u * n + v];
+                out_g_m += sr_s(cell);
+                out_e_m += sr_r(cell);
             }
         }
         return out_cost <= inst.b_lim;
@@ -1428,13 +2046,12 @@ int main(int argc, char** argv) {
     }
 
     std::vector<int> edf_fallback_p = has_best_valid ? best_valid_p : st.p;
-    double inv_b = 1.0 / static_cast<double>(inst.b_lim);
     double init_obj = eval_true_obj(inst, st.cost, st.g_m, st.e_m, inv_b);
 
-    // Precompute log table of 65536 entries for fast SA acceptance.
-    std::vector<double> log_table(65536);
+    // Precompute -log(u) table of 65536 entries for fast SA acceptance.
+    std::vector<double> neg_log_table(65536);
     for (int i = 0; i < 65536; ++i) {
-        log_table[i] = std::log((static_cast<double>(i) + 0.5) / 65536.0);
+        neg_log_table[i] = -std::log((static_cast<double>(i) + 0.5) / 65536.0);
     }
 
     // Track best_feasible separately (Cost <= B and true objective best).
@@ -1448,16 +2065,22 @@ int main(int argc, char** argv) {
         best_feas_obj = init_obj;
         best_feas_g_m = st.g_m;
     }
+    bool tight_budget_mode = (repair_needed || static_cast<double>(st.cost) >= 0.97 * static_cast<double>(inst.b_lim));
     double cur_kappa = 1.0 / std::max(1.0, init_est_qg);
     if (st.g_m > 0) {
         cur_kappa = 1.0 / std::max(1.0, static_cast<double>(inst.q_sum_m + st.g_m) * 0.001);
-        rebuild_cand_lists(cur_kappa);
+        if (tight_budget_mode) {
+            rebuild_cand_lists(cur_kappa, &st, 2.0);
+        } else {
+            rebuild_cand_lists(cur_kappa);
+        }
     }
 
-    // Move mix thresholds out of 100: 60% blk, 5% swp2, 25% cand, 10% chain.
-    constexpr int PCT_BLK = 60;
+    // Move mix thresholds out of 100: 55% blk, 5% swp2, 25% cand, 10% chain, 5% nab.
+    constexpr int PCT_BLK = 55;
     constexpr int PCT_SWP = 5;
     constexpr int PCT_CAND = 25;
+    constexpr int PCT_CHAIN = 10;
 
     // Calibrate T0 by sampling up to 2000 random feasible moves from start state.
     double t0 = 0.01;
@@ -1496,13 +2119,22 @@ int main(int argc, char** argv) {
                 st.delta_ge_swap_blocks(a, b, c, dG, dE);
                 double dphi = eval_phi(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b, SA_RHO_START) - base_phi;
                 if (dphi < -1e-12) worsening.push_back(dphi);
-            } else {
+            } else if (roll < PCT_BLK + PCT_SWP + PCT_CAND + PCT_CHAIN) {
                 int a = 0, b = 0, c = 0;
                 if (!sample_chain_move(st, rng, cur_kappa, a, b, c)) continue;
                 if (!st.can_swap_blocks(a, b, c)) continue;
                 i64 dCost = st.delta_cost_swap_blocks(a, b, c);
                 i64 dG = 0, dE = 0;
                 st.delta_ge_swap_blocks(a, b, c, dG, dE);
+                double dphi = eval_phi(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b, SA_RHO_START) - base_phi;
+                if (dphi < -1e-12) worsening.push_back(dphi);
+            } else {
+                int a1 = 0, b1 = 0, a2 = 0, b2 = 0;
+                if (!sample_nab_move(st, rng, cur_kappa, a1, b1, a2, b2)) continue;
+                if (!st.can_swap_nab(a1, b1, a2, b2)) continue;
+                i64 dCost = st.delta_cost_swap_nab(a1, b1, a2, b2);
+                i64 dG = 0, dE = 0;
+                st.delta_ge_swap_nab(a1, b1, a2, b2, dG, dE);
                 double dphi = eval_phi(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b, SA_RHO_START) - base_phi;
                 if (dphi < -1e-12) worsening.push_back(dphi);
             }
@@ -1521,47 +2153,64 @@ int main(int argc, char** argv) {
         }
     }
 
-    double polish_ms = (dl.search_ms >= 2000.0) ? 15.0 : (0.01 * dl.search_ms);
+    double polish_ms = (dl.search_ms >= 2000.0) ? 10.0 : (0.006 * dl.search_ms);
     double sa_deadline_ms = std::max(dl.elapsed_ms(), dl.search_ms - polish_ms);
     double sa_start_ms = dl.elapsed_ms();
     double sa_span_ms = std::max(1.0, sa_deadline_ms - sa_start_ms);
 
     double cur_rho = SA_RHO_START;
     double cur_temp = t0;
-    double cur_phi = eval_phi(inst, st.cost, st.g_m, st.e_m, inv_b, cur_rho);
+    double neg_temp = -cur_temp;
+    i64 cur_qg_m = inst.q_sum_m + st.g_m;
+    double inv_cur_qg = (cur_qg_m > 0) ? (1.0 / static_cast<double>(cur_qg_m)) : 0.0;
+    double cur_log_qg = (cur_qg_m > 0) ? std::log(static_cast<double>(cur_qg_m) * 0.001) : -1e18;
+    double cur_true_obj = cur_log_qg - static_cast<double>(st.cost) * inv_b - 0.000002 * static_cast<double>(st.e_m);
     double log_rho_ratio = std::log(SA_RHO_END / SA_RHO_START);
     double log_t_ratio = std::log(SA_T1_RATIO);
 
     uint64_t sa_iters = 0;
-    uint64_t mv_prop[4] = {0, 0, 0, 0};
-    uint64_t mv_feas[4] = {0, 0, 0, 0};
-    uint64_t mv_acc[4] = {0, 0, 0, 0};
-    uint64_t mv_newbest[4] = {0, 0, 0, 0};
+    uint64_t last_best_iter = 0;
+    int ils_kicks = 0;
+    uint64_t mv_prop[5] = {0, 0, 0, 0, 0};
+    uint64_t mv_met[5] = {0, 0, 0, 0, 0};
+    uint64_t mv_acc[5] = {0, 0, 0, 0, 0};
+    uint64_t mv_newbest[5] = {0, 0, 0, 0, 0};
     uint64_t q_prop[4] = {0, 0, 0, 0};
-    uint64_t q_feas[4] = {0, 0, 0, 0};
     uint64_t q_acc[4] = {0, 0, 0, 0};
     int cur_q = 0;
     bool refreshed_25 = false;
     bool refreshed_50 = false;
 
-    auto record_accept = [&](int mv_idx, double cand_phi) {
-        cur_phi = cand_phi;
-        ++mv_acc[mv_idx];
-        ++q_acc[cur_q];
+    auto on_accept = [&](int mv_idx, i64 dG, double d_log_qg, double d_true) {
+        cur_qg_m += dG;
+        if (dG != 0) inv_cur_qg = (cur_qg_m > 0) ? (1.0 / static_cast<double>(cur_qg_m)) : 0.0;
+        cur_log_qg += d_log_qg;
+        cur_true_obj += d_true;
         if (st.cost <= inst.b_lim) {
             if (first_ok_ms < 0.0) first_ok_ms = dl.elapsed_ms();
-            double true_obj = cand_phi;
-            if (!has_best_feas || true_obj > best_feas_obj) {
-                has_best_feas = true;
-                best_feas_p = st.p;
-                best_feas_obj = true_obj;
-                best_feas_g_m = st.g_m;
-                ++mv_newbest[mv_idx];
+            if (!has_best_feas || cur_true_obj > best_feas_obj - 1e-7) {
+                double exact_log = (cur_qg_m > 0) ? std::log(static_cast<double>(cur_qg_m) * 0.001) : -1e18;
+                double exact_obj = exact_log - static_cast<double>(st.cost) * inv_b - 0.000002 * static_cast<double>(st.e_m);
+                cur_log_qg = exact_log;
+                cur_true_obj = exact_obj;
+                if (!has_best_feas || exact_obj > best_feas_obj) {
+                    has_best_feas = true;
+                    best_feas_p = st.p;
+                    best_feas_obj = exact_obj;
+                    best_feas_g_m = st.g_m;
+                    last_best_iter = sa_iters;
+                    ++mv_newbest[mv_idx];
+                }
             }
         }
     };
 
-    if (n >= 2 && !dl.past(sa_deadline_ms) && !dl.safety_hit()) {
+    double lambda_base = 0.0;
+    double cur_lambda = 0.0;
+    uint64_t al_tot = 0, al_feas = 0;
+
+    auto run_sa_loop = [&](auto tight_tag) {
+        constexpr bool TIGHT_AL = decltype(tight_tag)::value;
         while (true) {
             if ((sa_iters & 255ULL) == 0) {
                 double now_ms = dl.elapsed_ms();
@@ -1569,28 +2218,94 @@ int main(int argc, char** argv) {
                 double t_norm = (now_ms - sa_start_ms) / sa_span_ms;
                 if (t_norm < 0.0) t_norm = 0.0;
                 if (t_norm > 1.0) t_norm = 1.0;
-                if (!refreshed_25 && t_norm >= 0.25) {
-                    refreshed_25 = true;
-                    i64 gref = has_best_feas ? best_feas_g_m : st.g_m;
-                    cur_kappa = 1.0 / std::max(1.0, static_cast<double>(inst.q_sum_m + gref) * 0.001);
-                    rebuild_cand_lists(cur_kappa);
+                if constexpr (!TIGHT_AL) {
+                    if (static_cast<double>(st.cost) >= 0.98 * static_cast<double>(inst.b_lim)) {
+                        tight_budget_mode = true;
+                        break;
+                    }
+                    if (!refreshed_25 && t_norm >= 0.25) {
+                        refreshed_25 = true;
+                        i64 gref = has_best_feas ? best_feas_g_m : st.g_m;
+                        cur_kappa = 1.0 / std::max(1.0, static_cast<double>(inst.q_sum_m + gref) * 0.001);
+                        rebuild_cand_lists(cur_kappa);
+                    }
+                    if (!refreshed_50 && t_norm >= 0.50) {
+                        refreshed_50 = true;
+                        i64 gref = has_best_feas ? best_feas_g_m : st.g_m;
+                        cur_kappa = 1.0 / std::max(1.0, static_cast<double>(inst.q_sum_m + gref) * 0.001);
+                        rebuild_cand_lists(cur_kappa);
+                    }
+                } else {
+                    if (!refreshed_25 && t_norm >= 0.25) {
+                        refreshed_25 = true;
+                        i64 gref = has_best_feas ? best_feas_g_m : st.g_m;
+                        cur_kappa = 1.0 / std::max(1.0, static_cast<double>(inst.q_sum_m + gref) * 0.001);
+                        rebuild_cand_lists(cur_kappa, &st, 1.0 + cur_lambda + std::min(15.0, cur_rho * 0.25));
+                    }
+                    if (!refreshed_50 && t_norm >= 0.50) {
+                        refreshed_50 = true;
+                        i64 gref = has_best_feas ? best_feas_g_m : st.g_m;
+                        cur_kappa = 1.0 / std::max(1.0, static_cast<double>(inst.q_sum_m + gref) * 0.001);
+                        rebuild_cand_lists(cur_kappa, &st, 1.0 + cur_lambda + std::min(15.0, cur_rho * 0.25));
+                    }
+                    if (al_tot >= 16384ULL) {
+                        double frac_feas = static_cast<double>(al_feas) / static_cast<double>(al_tot);
+                        if (t_norm < 0.85) {
+                            if (frac_feas < 0.40) {
+                                lambda_base = std::min(40.0, std::max(lambda_base * 1.15, lambda_base + 0.25));
+                            } else if (frac_feas > 0.70) {
+                                lambda_base *= 0.85;
+                                if (lambda_base < 1e-4) lambda_base = 0.0;
+                            }
+                        }
+                        al_tot = 0;
+                        al_feas = 0;
+                    }
+                    cur_lambda = (t_norm < 0.85) ? lambda_base : (lambda_base * std::max(0.0, (1.0 - t_norm) / 0.15));
                 }
-                if (!refreshed_50 && t_norm >= 0.50) {
-                    refreshed_50 = true;
-                    i64 gref = has_best_feas ? best_feas_g_m : st.g_m;
-                    cur_kappa = 1.0 / std::max(1.0, static_cast<double>(inst.q_sum_m + gref) * 0.001);
-                    rebuild_cand_lists(cur_kappa);
+                if (n >= 24 && ils_kicks < 4 && t_norm >= 0.48 && t_norm <= 0.88 &&
+                    has_best_feas && (sa_iters - last_best_iter >= 3500000ULL)) {
+                    ++ils_kicks;
+                    last_best_iter = sa_iters;
+                    State tmp_st(inst, best_feas_p);
+                    double cm = TIGHT_AL ? (1.0 + cur_lambda) : 1.0;
+                    uint64_t dummy_cyc = 0;
+                    for (int k = 0; k < 10; ++k) {
+                        try_antichain_lapjv(tmp_st, rng, cur_kappa, inv_b, cm, 0.0, 0.0, (k & 1) == 0, true, dummy_cyc);
+                    }
+                    double kicked_obj = eval_true_obj(inst, tmp_st.cost, tmp_st.g_m, tmp_st.e_m, inv_b);
+                    if (tmp_st.cost <= inst.b_lim && kicked_obj > best_feas_obj) {
+                        best_feas_p = tmp_st.p;
+                        best_feas_obj = kicked_obj;
+                        best_feas_g_m = tmp_st.g_m;
+                        st = std::move(tmp_st);
+                    }
                 }
-                cur_temp = t0 * std::exp(log_t_ratio * t_norm);
+                if (t_norm < 0.35) {
+                    cur_temp = t0 * std::pow(0.18, t_norm * (1.0 / 0.35));
+                } else if (t_norm < 0.90) {
+                    cur_temp = (0.18 * t0) * std::pow(0.25, (t_norm - 0.35) * (1.0 / 0.55));
+                } else {
+                    cur_temp = (0.045 * t0) * std::pow(1.0 / 9.0, (t_norm - 0.90) * (1.0 / 0.10));
+                }
+                (void)log_t_ratio;
+                neg_temp = -cur_temp;
                 cur_rho = SA_RHO_START * std::exp(log_rho_ratio * t_norm);
-                cur_phi = eval_phi(inst, st.cost, st.g_m, st.e_m, inv_b, cur_rho);
+                cur_qg_m = inst.q_sum_m + st.g_m;
+                inv_cur_qg = (cur_qg_m > 0) ? (1.0 / static_cast<double>(cur_qg_m)) : 0.0;
+                cur_log_qg = (cur_qg_m > 0) ? std::log(static_cast<double>(cur_qg_m) * 0.001) : -1e18;
+                cur_true_obj = cur_log_qg - static_cast<double>(st.cost) * inv_b - 0.000002 * static_cast<double>(st.e_m);
                 cur_q = std::min(3, static_cast<int>(t_norm * 4.0));
             }
             ++sa_iters;
             ++q_prop[cur_q];
+            if constexpr (TIGHT_AL) {
+                ++al_tot;
+                if (st.cost <= inst.b_lim) ++al_feas;
+            }
 
             int roll = static_cast<int>(rng.next_u32() % 100);
-            if (roll < PCT_BLK || roll >= PCT_BLK + PCT_SWP) {
+            if (roll < PCT_BLK || (roll >= PCT_BLK + PCT_SWP && roll < PCT_BLK + PCT_SWP + PCT_CAND + PCT_CHAIN)) {
                 int mv_idx = 0;
                 int a = 0, b = 0, c = 0;
                 if (roll < PCT_BLK) {
@@ -1606,39 +2321,84 @@ int main(int argc, char** argv) {
                     ++mv_prop[3];
                     if (!sample_chain_move(st, rng, cur_kappa, a, b, c)) continue;
                 }
-                if (!st.can_swap_blocks(a, b, c)) continue;
-                ++mv_feas[mv_idx];
-                ++q_feas[cur_q];
+                int lenA = b - a + 1;
+                int lenB = c - b;
+                if (st.slackR[a] < lenB || st.slackR[b] < lenB || st.slackL[b + 1] < lenA || st.slackL[c] < lenA) continue;
+                double thresh = neg_temp * neg_log_table[rng.next_u32() >> 16];
                 i64 dCost = st.delta_cost_swap_blocks(a, b, c);
                 i64 dG = 0, dE = 0;
                 st.delta_ge_swap_blocks(a, b, c, dG, dE);
-                double cand_phi = eval_phi(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b, cur_rho);
-                double dphi = cand_phi - cur_phi;
-                if (dphi >= 0.0 || dphi >= cur_temp * log_table[rng.next_u32() >> 16]) {
-                    st.apply_swap_blocks(a, b, c, dCost, dG, dE);
-                    record_accept(mv_idx, cand_phi);
+                double d_log_qg = 0.0, d_true = 0.0, dphi = 0.0;
+                eval_sa_delta(inst, st.cost, cur_qg_m, inv_cur_qg, cur_log_qg, dCost, dG, dE, inv_b, cur_rho, d_log_qg, d_true, dphi);
+                if constexpr (TIGHT_AL) {
+                    dphi -= cur_lambda * (static_cast<double>(dCost) * inv_b);
                 }
-            } else {
+                if (dphi < thresh) continue;
+                ++mv_met[mv_idx];
+                if (!st.can_swap_blocks(a, b, c)) continue;
+                st.apply_swap_blocks(a, b, c, dCost, dG, dE);
+                ++mv_acc[mv_idx];
+                ++q_acc[cur_q];
+                on_accept(mv_idx, dG, d_log_qg, d_true);
+            } else if (roll < PCT_BLK + PCT_SWP) {
                 ++mv_prop[1];
                 int i = 0, j = 0;
                 sample_swap_two_move(n, rng, i, j);
-                if (!st.can_swap_two(i, j)) continue;
-                ++mv_feas[1];
-                ++q_feas[cur_q];
+                if (j > inst.r_bound[st.p[i]] || i < inst.l_bound[st.p[j]]) continue;
+                double thresh = neg_temp * neg_log_table[rng.next_u32() >> 16];
                 i64 dCost = st.delta_cost_swap_two(i, j);
                 i64 dG = 0, dE = 0;
                 st.delta_ge_swap_two(i, j, dG, dE);
-                double cand_phi = eval_phi(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b, cur_rho);
-                double dphi = cand_phi - cur_phi;
-                if (dphi >= 0.0 || dphi >= cur_temp * log_table[rng.next_u32() >> 16]) {
-                    st.apply_swap_two(i, j, dCost, dG, dE);
-                    record_accept(1, cand_phi);
+                double d_log_qg = 0.0, d_true = 0.0, dphi = 0.0;
+                eval_sa_delta(inst, st.cost, cur_qg_m, inv_cur_qg, cur_log_qg, dCost, dG, dE, inv_b, cur_rho, d_log_qg, d_true, dphi);
+                if constexpr (TIGHT_AL) {
+                    dphi -= cur_lambda * (static_cast<double>(dCost) * inv_b);
                 }
+                if (dphi < thresh) continue;
+                ++mv_met[1];
+                if (!st.can_swap_two(i, j)) continue;
+                st.apply_swap_two(i, j, dCost, dG, dE);
+                ++mv_acc[1];
+                ++q_acc[cur_q];
+                on_accept(1, dG, d_log_qg, d_true);
+            } else {
+                ++mv_prop[4];
+                int a1 = 0, b1 = 0, a2 = 0, b2 = 0;
+                if (!sample_nab_move(st, rng, cur_kappa, a1, b1, a2, b2)) continue;
+                int shiftA = b2 - b1;
+                int shiftB = a2 - a1;
+                if (st.slackR[a1] < shiftA || st.slackR[b1] < shiftA || st.slackL[a2] < shiftB || st.slackL[b2] < shiftB) continue;
+                double thresh = neg_temp * neg_log_table[rng.next_u32() >> 16];
+                i64 dCost = st.delta_cost_swap_nab(a1, b1, a2, b2);
+                i64 dG = 0, dE = 0;
+                st.delta_ge_swap_nab(a1, b1, a2, b2, dG, dE);
+                double d_log_qg = 0.0, d_true = 0.0, dphi = 0.0;
+                eval_sa_delta(inst, st.cost, cur_qg_m, inv_cur_qg, cur_log_qg, dCost, dG, dE, inv_b, cur_rho, d_log_qg, d_true, dphi);
+                if constexpr (TIGHT_AL) {
+                    dphi -= cur_lambda * (static_cast<double>(dCost) * inv_b);
+                }
+                if (dphi < thresh) continue;
+                ++mv_met[4];
+                if (!st.can_swap_nab(a1, b1, a2, b2)) continue;
+                st.apply_swap_nab(a1, b1, a2, b2, dCost, dG, dE);
+                ++mv_acc[4];
+                ++q_acc[cur_q];
+                on_accept(4, dG, d_log_qg, d_true);
             }
+        }
+    };
+
+    if (n >= 2 && !dl.past(sa_deadline_ms) && !dl.safety_hit()) {
+        if (!tight_budget_mode) {
+            run_sa_loop(std::false_type{});
+        }
+        if (tight_budget_mode && !dl.past(sa_deadline_ms) && !dl.safety_hit()) {
+            rebuild_cand_lists(cur_kappa, &st, 2.0);
+            run_sa_loop(std::true_type{});
         }
     }
 
-    // Strict hill-climbing polish for remaining ~15 ms from best_feasible.
+    // Deterministic multi-tier SOP-3-exchange polish from best_feasible.
     if (has_best_feas) {
         st = State(inst, best_feas_p);
     }
@@ -1646,45 +2406,222 @@ int main(int argc, char** argv) {
     double polish_obj = eval_true_obj(inst, st.cost, st.g_m, st.e_m, inv_b);
     uint64_t hc_iters = 0, hc_acc = 0;
     if (st.cost <= inst.b_lim && n >= 2 && !dl.past(dl.search_ms) && !dl.safety_hit()) {
-        while (true) {
-            if ((hc_iters & 63ULL) == 0) {
+        const uint32_t* sr = inst.sr.data();
+        int W = inst.words;
+        i64 cur_qg_m_pol = inst.q_sum_m + st.g_m;
+        double pol_kappa = (cur_qg_m_pol > 0) ? (1.0 / (static_cast<double>(cur_qg_m_pol) * 0.001)) : 0.0;
+
+        std::vector<uint8_t> is_cand_cut(n * n, 0);
+        for (int u = 0; u < n; ++u) {
+            for (int v : inst.top_succ[u]) is_cand_cut[u * n + v] = 1;
+            for (int v : inst.top_pred[u]) is_cand_cut[v * n + u] = 1;
+        }
+
+        auto try_accept_sop3 = [&](int a, int b, int c, i64 dCost, i64 dG, i64 dE) -> bool {
+            if (st.cost + dCost > inst.b_lim) return false;
+            if (cur_qg_m_pol > 0) {
+                double est_d = static_cast<double>(dG) * (pol_kappa * 0.001)
+                             - 0.000002 * static_cast<double>(dE)
+                             - static_cast<double>(dCost) * inv_b;
+                if (est_d <= 1e-14) return false;
+            }
+            double cand = eval_true_obj(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b);
+            if (cand > polish_obj + 1e-13) {
+                st.apply_swap_blocks(a, b, c, dCost, dG, dE);
+                polish_obj = cand;
+                cur_qg_m_pol = inst.q_sum_m + st.g_m;
+                pol_kappa = (cur_qg_m_pol > 0) ? (1.0 / (static_cast<double>(cur_qg_m_pol) * 0.001)) : 0.0;
+                ++hc_acc;
+                return true;
+            }
+            return false;
+        };
+
+        auto sweep_sop3_fwd = [&](int max_lenL, bool cand_only, std::vector<uint8_t>* dl_arr) -> bool {
+            bool any_imp = false;
+            uint64_t checks = 0;
+            std::array<uint64_t, 8> L_succ{};
+            for (int a = 0; a < n - 1; ++a) {
+                if (dl_arr && (*dl_arr)[a]) continue;
                 if (dl.past(dl.search_ms) || dl.safety_hit()) break;
+                bool imp_a = false;
+                L_succ.fill(0ULL);
+                int slackR_L = n;
+                int b_lim_idx = std::min(n - 2, a + max_lenL - 1);
+                int pm = (a > 0) ? st.p[a - 1] : -1;
+                int pa = st.p[a];
+                for (int b = a; b <= b_lim_idx; ++b) {
+                    int pb = st.p[b];
+                    for (int w = 0; w < W; ++w) L_succ[w] |= inst.desc[pb][w];
+                    if (st.slackR[b] < slackR_L) slackR_L = st.slackR[b];
+                    if (slackR_L < 1) break;
+
+                    int pb1 = st.p[b + 1];
+                    if (cand_only && a > 0 && !is_cand_cut[pm * n + pb1]) continue;
+
+                    int lenL = b - a + 1;
+                    int c_max = std::min(n - 1, b + slackR_L);
+                    i64 oA = st.prefO[b + 1] - st.prefO[a];
+                    i64 wA = st.prefW[b + 1] - st.prefW[a];
+                    i64 base_dG = 0, base_dE = 0;
+                    if (a > 0) {
+                        uint32_t old1 = sr[pm * n + pa];
+                        uint32_t new1 = sr[pm * n + pb1];
+                        base_dG += sr_s(new1) - sr_s(old1);
+                        base_dE += sr_r(new1) - sr_r(old1);
+                    }
+                    {
+                        uint32_t old2 = sr[pb * n + pb1];
+                        base_dG -= sr_s(old2);
+                        base_dE -= sr_r(old2);
+                    }
+
+                    i64 oB = 0, wB = 0;
+                    for (int c = b + 1; c <= c_max; ++c) {
+                        if ((++checks & 255ULL) == 0 && (dl.past(dl.search_ms) || dl.safety_hit())) return any_imp;
+                        ++hc_iters;
+                        int x = st.p[c];
+                        if (st.slackL[c] < lenL || ((L_succ[x >> 6] >> (x & 63)) & 1ULL)) break;
+                        oB += inst.o_val[x];
+                        wB += inst.pin_val[x];
+                        i64 dCost = oB * wA - oA * wB;
+                        if (st.cost + dCost > inst.b_lim) continue;
+
+                        i64 dG = base_dG + sr_s(sr[x * n + pa]);
+                        i64 dE = base_dE + sr_r(sr[x * n + pa]);
+                        if (c + 1 < n) {
+                            int pn = st.p[c + 1];
+                            uint32_t old3 = sr[x * n + pn];
+                            uint32_t new3 = sr[pb * n + pn];
+                            dG += sr_s(new3) - sr_s(old3);
+                            dE += sr_r(new3) - sr_r(old3);
+                        }
+                        if (try_accept_sop3(a, b, c, dCost, dG, dE)) {
+                            imp_a = true;
+                            any_imp = true;
+                            if (dl_arr) {
+                                int lo_d = std::max(0, a - 16);
+                                int hi_d = std::min(n - 2, c + 16);
+                                for (int d = lo_d; d <= hi_d; ++d) (*dl_arr)[d] = 0;
+                            }
+                            break;
+                        }
+                    }
+                    if (imp_a) break;
+                }
+                if (imp_a) {
+                    --a;
+                } else if (dl_arr) {
+                    (*dl_arr)[a] = 1;
+                }
+            }
+            return any_imp;
+        };
+
+        auto sweep_sop3_bwd_short = [&](int max_lenR) -> bool {
+            bool any_imp = false;
+            uint64_t checks = 0;
+            std::array<uint64_t, 8> R_anc{};
+            for (int b = 0; b < n - 1; ++b) {
+                if (dl.past(dl.search_ms) || dl.safety_hit()) break;
+                bool imp_b = false;
+                R_anc.fill(0ULL);
+                int slackL_R = n;
+                int c_lim = std::min(n - 1, b + max_lenR);
+                int pb = st.p[b];
+                int pb1 = st.p[b + 1];
+                for (int c = b + 1; c <= c_lim; ++c) {
+                    int pc = st.p[c];
+                    for (int w = 0; w < W; ++w) R_anc[w] |= inst.anc[pc][w];
+                    if (st.slackL[c] < slackL_R) slackL_R = st.slackL[c];
+                    if (slackL_R < 1) break;
+
+                    int lenR = c - b;
+                    int a_min = std::max(0, b + 1 - slackL_R);
+                    i64 oB = st.prefO[c + 1] - st.prefO[b + 1];
+                    i64 wB = st.prefW[c + 1] - st.prefW[b + 1];
+                    i64 base_dG = 0, base_dE = 0;
+                    {
+                        uint32_t old2 = sr[pb * n + pb1];
+                        base_dG -= sr_s(old2);
+                        base_dE -= sr_r(old2);
+                    }
+                    if (c + 1 < n) {
+                        int pn = st.p[c + 1];
+                        uint32_t old3 = sr[pc * n + pn];
+                        uint32_t new3 = sr[pb * n + pn];
+                        base_dG += sr_s(new3) - sr_s(old3);
+                        base_dE += sr_r(new3) - sr_r(old3);
+                    }
+
+                    i64 oA = 0, wA = 0;
+                    for (int a = b; a >= a_min; --a) {
+                        if ((++checks & 255ULL) == 0 && (dl.past(dl.search_ms) || dl.safety_hit())) return any_imp;
+                        ++hc_iters;
+                        int y = st.p[a];
+                        if (st.slackR[a] < lenR || ((R_anc[y >> 6] >> (y & 63)) & 1ULL)) break;
+                        oA += inst.o_val[y];
+                        wA += inst.pin_val[y];
+                        i64 dCost = oB * wA - oA * wB;
+                        if (st.cost + dCost > inst.b_lim) continue;
+
+                        i64 dG = base_dG + sr_s(sr[pc * n + y]);
+                        i64 dE = base_dE + sr_r(sr[pc * n + y]);
+                        if (a > 0) {
+                            int pm = st.p[a - 1];
+                            uint32_t old1 = sr[pm * n + y];
+                            uint32_t new1 = sr[pm * n + pb1];
+                            dG += sr_s(new1) - sr_s(old1);
+                            dE += sr_r(new1) - sr_r(old1);
+                        }
+                        if (try_accept_sop3(a, b, c, dCost, dG, dE)) {
+                            imp_b = true;
+                            any_imp = true;
+                            break;
+                        }
+                    }
+                    if (imp_b) break;
+                }
+                if (imp_b) --b;
+            }
+            return any_imp;
+        };
+
+        // Tier 1 & 2: fast exhaustive short-block Or-opt-(1..6) in both directions + cand-cut macro SOP-3.
+        for (int round = 0; round < 6; ++round) {
+            if (dl.past(dl.search_ms) || dl.safety_hit()) break;
+            bool imp = sweep_sop3_fwd(6, false, nullptr);
+            if (!dl.past(dl.search_ms) && !dl.safety_hit()) {
+                imp |= sweep_sop3_bwd_short(6);
+            }
+            if (!dl.past(dl.search_ms) && !dl.safety_hit()) {
+                imp |= sweep_sop3_fwd(n - 1, true, nullptr);
+            }
+            if (!imp) break;
+        }
+        // Antichain K=24 LAPJV polish alternating with SOP-3 when improvements occur.
+        for (int draw = 0; draw < 40; ++draw) {
+            if (dl.past(dl.search_ms) || dl.safety_hit()) break;
+            uint64_t lap_cyc = 0;
+            double cm = (static_cast<double>(st.cost) >= 0.90 * static_cast<double>(inst.b_lim)) ? 2.0 : 1.0;
+            if (try_antichain_lapjv(st, rng, pol_kappa, inv_b, cm, 0.0, 0.0, (draw & 1) == 0, true, lap_cyc)) {
+                hc_acc += lap_cyc;
+                polish_obj = eval_true_obj(inst, st.cost, st.g_m, st.e_m, inv_b);
+                cur_qg_m_pol = inst.q_sum_m + st.g_m;
+                pol_kappa = (cur_qg_m_pol > 0) ? (1.0 / (static_cast<double>(cur_qg_m_pol) * 0.001)) : 0.0;
+                if (!dl.past(dl.search_ms) && !dl.safety_hit()) {
+                    sweep_sop3_fwd(6, false, nullptr);
+                    sweep_sop3_bwd_short(6);
+                }
             }
             ++hc_iters;
-            int roll = static_cast<int>(rng.next_u32() % 100);
-            if (roll < PCT_BLK || roll >= PCT_BLK + PCT_SWP) {
-                int a = 0, b = 0, c = 0;
-                if (roll < PCT_BLK) {
-                    sample_block_move(n, rng, a, b, c);
-                } else if (roll < PCT_BLK + PCT_SWP + PCT_CAND) {
-                    if (!sample_cand_move(st, rng, a, b, c)) continue;
-                } else {
-                    if (!sample_chain_move(st, rng, cur_kappa, a, b, c)) continue;
-                }
-                if (!st.can_swap_blocks_window(a, b, c)) continue;
-                i64 dCost = st.delta_cost_swap_blocks(a, b, c);
-                if (st.cost + dCost > inst.b_lim || !st.can_swap_blocks_dag(a, b, c)) continue;
-                i64 dG = 0, dE = 0;
-                st.delta_ge_swap_blocks(a, b, c, dG, dE);
-                double cand = eval_true_obj(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b);
-                if (cand > polish_obj + 1e-14) {
-                    st.apply_swap_blocks(a, b, c, dCost, dG, dE);
-                    polish_obj = cand;
-                    ++hc_acc;
-                }
-            } else {
-                int i = 0, j = 0;
-                sample_swap_two_move(n, rng, i, j);
-                i64 dCost = st.delta_cost_swap_two(i, j);
-                if (st.cost + dCost > inst.b_lim || !st.can_swap_two(i, j)) continue;
-                i64 dG = 0, dE = 0;
-                st.delta_ge_swap_two(i, j, dG, dE);
-                double cand = eval_true_obj(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b);
-                if (cand > polish_obj + 1e-14) {
-                    st.apply_swap_two(i, j, dCost, dG, dE);
-                    polish_obj = cand;
-                    ++hc_acc;
-                }
+        }
+        // Tier 3: unfiltered unrestricted SOP-3-exchange with dont_look bits in remaining polish time.
+        if (!dl.past(dl.search_ms) && !dl.safety_hit()) {
+            std::vector<uint8_t> dont_look(n, 0);
+            for (int round = 0; round < 4; ++round) {
+                if (dl.past(dl.search_ms) || dl.safety_hit()) break;
+                if (!sweep_sop3_fwd(n - 1, false, &dont_look)) break;
             }
         }
     }
@@ -1736,15 +2673,16 @@ int main(int argc, char** argv) {
               << " iters=" << total_iters
               << " ips=" << std::setprecision(0) << ips
               << " hc_acc=" << hc_acc
-              << " stats[blk:" << mv_prop[0] << "/" << mv_feas[0] << "/" << mv_acc[0] << "/" << mv_newbest[0]
-              << " swp2:" << mv_prop[1] << "/" << mv_feas[1] << "/" << mv_acc[1] << "/" << mv_newbest[1]
-              << " cand:" << mv_prop[2] << "/" << mv_feas[2] << "/" << mv_acc[2] << "/" << mv_newbest[2]
-              << " chain:" << mv_prop[3] << "/" << mv_feas[3] << "/" << mv_acc[3] << "/" << mv_newbest[3] << "]"
+              << " stats[blk:" << mv_prop[0] << "/" << mv_met[0] << "/" << mv_acc[0] << "/" << mv_newbest[0]
+              << " swp2:" << mv_prop[1] << "/" << mv_met[1] << "/" << mv_acc[1] << "/" << mv_newbest[1]
+              << " cand:" << mv_prop[2] << "/" << mv_met[2] << "/" << mv_acc[2] << "/" << mv_newbest[2]
+              << " chain:" << mv_prop[3] << "/" << mv_met[3] << "/" << mv_acc[3] << "/" << mv_newbest[3]
+              << " nab:" << mv_prop[4] << "/" << mv_met[4] << "/" << mv_acc[4] << "/" << mv_newbest[4] << "]"
               << std::setprecision(4)
-              << " qacc=[" << (q_feas[0] ? 1.0 * q_acc[0] / q_feas[0] : 0.0)
-              << "," << (q_feas[1] ? 1.0 * q_acc[1] / q_feas[1] : 0.0)
-              << "," << (q_feas[2] ? 1.0 * q_acc[2] / q_feas[2] : 0.0)
-              << "," << (q_feas[3] ? 1.0 * q_acc[3] / q_feas[3] : 0.0) << "]"
+              << " qacc=[" << (q_prop[0] ? 1.0 * q_acc[0] / q_prop[0] : 0.0)
+              << "," << (q_prop[1] ? 1.0 * q_acc[1] / q_prop[1] : 0.0)
+              << "," << (q_prop[2] ? 1.0 * q_acc[2] / q_prop[2] : 0.0)
+              << "," << (q_prop[3] ? 1.0 * q_acc[3] / q_prop[3] : 0.0) << "]"
               << " fallback=" << fallback_used
               << std::setprecision(6)
               << " init_obj=" << init_obj
@@ -1760,11 +2698,10 @@ int main(int argc, char** argv) {
     (void)hc_iters;
     (void)hc_acc;
     (void)mv_prop;
-    (void)mv_feas;
+    (void)mv_met;
     (void)mv_acc;
     (void)mv_newbest;
     (void)q_prop;
-    (void)q_feas;
     (void)q_acc;
     (void)fallback_used;
     (void)first_ok_ms;

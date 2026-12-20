@@ -574,6 +574,80 @@ inline bool sample_cand_move(const State& st, XorShift64& rng, int& a, int& b, i
     return true;
 }
 
+inline double edge_weff(const Instance& inst, int u, int v, double kappa) {
+    const SR& cell = inst.sr[u * inst.n + v];
+    return kappa * static_cast<double>(cell.s) - 0.002 * static_cast<double>(cell.r);
+}
+
+inline bool sample_chain_move(const State& st, XorShift64& rng, double kappa, int& a, int& b, int& c) {
+    int n = st.inst->n;
+    if (n < 3) return false;
+    int max_L = std::min(6, n - 1);
+    int L = 2 + static_cast<int>(rng.next_u32() % (max_L - 1));
+    int a0 = 0;
+    if ((rng.next_u32() & 1U) == 0) {
+        a0 = static_cast<int>(rng.next_u32() % (n - L + 1));
+    } else {
+        int best_k = static_cast<int>(rng.next_u32() % (n - 1));
+        double best_w = edge_weff(*st.inst, st.p[best_k], st.p[best_k + 1], kappa);
+        for (int t = 1; t < 3; ++t) {
+            int k = static_cast<int>(rng.next_u32() % (n - 1));
+            double w = edge_weff(*st.inst, st.p[k], st.p[k + 1], kappa);
+            if (w < best_w) {
+                best_w = w;
+                best_k = k;
+            }
+        }
+        double w_left = (best_k > 0) ? edge_weff(*st.inst, st.p[best_k - 1], st.p[best_k], kappa) : 1e18;
+        double w_right = (best_k + 2 < n) ? edge_weff(*st.inst, st.p[best_k + 1], st.p[best_k + 2], kappa) : 1e18;
+        bool pick_left_end = (w_left < w_right);
+        if (pick_left_end) {
+            if (best_k - L + 1 >= 0) a0 = best_k - L + 1;
+            else if (best_k + 1 + L <= n) a0 = best_k + 1;
+            else a0 = 0;
+        } else {
+            if (best_k + 1 + L <= n) a0 = best_k + 1;
+            else if (best_k - L + 1 >= 0) a0 = best_k - L + 1;
+            else a0 = n - L;
+        }
+    }
+    int a1 = a0 + L - 1;
+    int head = st.p[a0];
+    int tail = st.p[a1];
+    const auto& succs = st.inst->top_succ[tail];
+    const auto& preds = st.inst->top_pred[head];
+    if (succs.empty() && preds.empty()) return false;
+    bool use_succ = !succs.empty() && (preds.empty() || (rng.next_u32() & 1U) == 0);
+    if (use_succ) {
+        int v = succs[rng.next_u32() % succs.size()];
+        int iv = st.pos[v];
+        if ((iv >= a0 && iv <= a1) || iv == a1 + 1) return false;
+        if (iv > a1 + 1) {
+            a = a0;
+            b = a1;
+            c = iv - 1;
+        } else {
+            a = iv;
+            b = a0 - 1;
+            c = a1;
+        }
+    } else {
+        int v = preds[rng.next_u32() % preds.size()];
+        int iv = st.pos[v];
+        if ((iv >= a0 && iv <= a1) || iv == a0 - 1) return false;
+        if (iv < a0 - 1) {
+            a = iv + 1;
+            b = a0 - 1;
+            c = a1;
+        } else {
+            a = a0;
+            b = a1;
+            c = iv;
+        }
+    }
+    return true;
+}
+
 inline double eval_true_obj(const Instance& inst, i64 cost, i64 g_m, i64 e_m, double inv_b) {
     i64 qg_m = inst.q_sum_m + g_m;
     double log_qg = (qg_m > 0) ? std::log(static_cast<double>(qg_m) * 0.001) : -1e18;
@@ -1175,14 +1249,16 @@ int main() {
         best_feas_obj = eval_true_obj(inst, st.cost, st.g_m, st.e_m, inv_b);
         best_feas_g_m = st.g_m;
     }
+    double cur_kappa = 1.0 / std::max(1.0, init_est_qg);
     if (st.g_m > 0) {
-        double k0 = 1.0 / std::max(1.0, static_cast<double>(inst.q_sum_m + st.g_m) * 0.001);
-        rebuild_cand_lists(k0);
+        cur_kappa = 1.0 / std::max(1.0, static_cast<double>(inst.q_sum_m + st.g_m) * 0.001);
+        rebuild_cand_lists(cur_kappa);
     }
 
-    // Move mix thresholds out of 100: shifted from low-yield swp2 (5%) to high-yield cand (25%).
-    constexpr int PCT_BLK = 70;
+    // Move mix thresholds out of 100: 60% blk, 5% swp2, 25% cand, 10% chain.
+    constexpr int PCT_BLK = 60;
     constexpr int PCT_SWP = 5;
+    constexpr int PCT_CAND = 25;
 
     // Calibrate T0 by sampling up to 2000 random feasible moves from start state.
     double t0 = 0.01;
@@ -1212,9 +1288,18 @@ int main() {
                 st.delta_ge_swap_two(i, j, dG, dE);
                 double dphi = eval_phi(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b, SA_RHO_START) - base_phi;
                 if (dphi < -1e-12) worsening.push_back(dphi);
-            } else {
+            } else if (roll < PCT_BLK + PCT_SWP + PCT_CAND) {
                 int a = 0, b = 0, c = 0;
                 if (!sample_cand_move(st, rng, a, b, c)) continue;
+                if (!st.can_swap_blocks(a, b, c)) continue;
+                i64 dCost = st.delta_cost_swap_blocks(a, b, c);
+                i64 dG = 0, dE = 0;
+                st.delta_ge_swap_blocks(a, b, c, dG, dE);
+                double dphi = eval_phi(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b, SA_RHO_START) - base_phi;
+                if (dphi < -1e-12) worsening.push_back(dphi);
+            } else {
+                int a = 0, b = 0, c = 0;
+                if (!sample_chain_move(st, rng, cur_kappa, a, b, c)) continue;
                 if (!st.can_swap_blocks(a, b, c)) continue;
                 i64 dCost = st.delta_cost_swap_blocks(a, b, c);
                 i64 dG = 0, dE = 0;
@@ -1252,6 +1337,19 @@ int main() {
     bool refreshed_25 = false;
     bool refreshed_50 = false;
 
+    auto record_accept = [&](double cand_phi) {
+        cur_phi = cand_phi;
+        if (st.cost <= inst.b_lim) {
+            double true_obj = cand_phi;
+            if (!has_best_feas || true_obj > best_feas_obj) {
+                has_best_feas = true;
+                best_feas_p = st.p;
+                best_feas_obj = true_obj;
+                best_feas_g_m = st.g_m;
+            }
+        }
+    };
+
     if (n >= 2 && !dl.past(sa_deadline_ms) && !dl.safety_hit()) {
         while (true) {
             if ((sa_iters & 255ULL) == 0) {
@@ -1263,12 +1361,14 @@ int main() {
                 if (!refreshed_25 && t_norm >= 0.25) {
                     refreshed_25 = true;
                     i64 gref = has_best_feas ? best_feas_g_m : st.g_m;
-                    rebuild_cand_lists(1.0 / std::max(1.0, static_cast<double>(inst.q_sum_m + gref) * 0.001));
+                    cur_kappa = 1.0 / std::max(1.0, static_cast<double>(inst.q_sum_m + gref) * 0.001);
+                    rebuild_cand_lists(cur_kappa);
                 }
                 if (!refreshed_50 && t_norm >= 0.50) {
                     refreshed_50 = true;
                     i64 gref = has_best_feas ? best_feas_g_m : st.g_m;
-                    rebuild_cand_lists(1.0 / std::max(1.0, static_cast<double>(inst.q_sum_m + gref) * 0.001));
+                    cur_kappa = 1.0 / std::max(1.0, static_cast<double>(inst.q_sum_m + gref) * 0.001);
+                    rebuild_cand_lists(cur_kappa);
                 }
                 cur_temp = t0 * std::exp(log_t_ratio * t_norm);
                 cur_rho = SA_RHO_START * std::exp(log_rho_ratio * t_norm);
@@ -1277,9 +1377,15 @@ int main() {
             ++sa_iters;
 
             int roll = static_cast<int>(rng.next_u32() % 100);
-            if (roll < PCT_BLK) {
+            if (roll < PCT_BLK || roll >= PCT_BLK + PCT_SWP) {
                 int a = 0, b = 0, c = 0;
-                sample_block_move(n, rng, a, b, c);
+                if (roll < PCT_BLK) {
+                    sample_block_move(n, rng, a, b, c);
+                } else if (roll < PCT_BLK + PCT_SWP + PCT_CAND) {
+                    if (!sample_cand_move(st, rng, a, b, c)) continue;
+                } else {
+                    if (!sample_chain_move(st, rng, cur_kappa, a, b, c)) continue;
+                }
                 if (!st.can_swap_blocks(a, b, c)) continue;
                 i64 dCost = st.delta_cost_swap_blocks(a, b, c);
                 i64 dG = 0, dE = 0;
@@ -1288,18 +1394,9 @@ int main() {
                 double dphi = cand_phi - cur_phi;
                 if (dphi >= 0.0 || dphi >= cur_temp * log_table[rng.next_u32() >> 16]) {
                     st.apply_swap_blocks(a, b, c, dCost, dG, dE);
-                    cur_phi = cand_phi;
-                    if (st.cost <= inst.b_lim) {
-                        double true_obj = cand_phi;
-                        if (!has_best_feas || true_obj > best_feas_obj) {
-                            has_best_feas = true;
-                            best_feas_p = st.p;
-                            best_feas_obj = true_obj;
-                            best_feas_g_m = st.g_m;
-                        }
-                    }
+                    record_accept(cand_phi);
                 }
-            } else if (roll < PCT_BLK + PCT_SWP) {
+            } else {
                 int i = 0, j = 0;
                 sample_swap_two_move(n, rng, i, j);
                 if (!st.can_swap_two(i, j)) continue;
@@ -1310,38 +1407,7 @@ int main() {
                 double dphi = cand_phi - cur_phi;
                 if (dphi >= 0.0 || dphi >= cur_temp * log_table[rng.next_u32() >> 16]) {
                     st.apply_swap_two(i, j, dCost, dG, dE);
-                    cur_phi = cand_phi;
-                    if (st.cost <= inst.b_lim) {
-                        double true_obj = cand_phi;
-                        if (!has_best_feas || true_obj > best_feas_obj) {
-                            has_best_feas = true;
-                            best_feas_p = st.p;
-                            best_feas_obj = true_obj;
-                            best_feas_g_m = st.g_m;
-                        }
-                    }
-                }
-            } else {
-                int a = 0, b = 0, c = 0;
-                if (!sample_cand_move(st, rng, a, b, c)) continue;
-                if (!st.can_swap_blocks(a, b, c)) continue;
-                i64 dCost = st.delta_cost_swap_blocks(a, b, c);
-                i64 dG = 0, dE = 0;
-                st.delta_ge_swap_blocks(a, b, c, dG, dE);
-                double cand_phi = eval_phi(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b, cur_rho);
-                double dphi = cand_phi - cur_phi;
-                if (dphi >= 0.0 || dphi >= cur_temp * log_table[rng.next_u32() >> 16]) {
-                    st.apply_swap_blocks(a, b, c, dCost, dG, dE);
-                    cur_phi = cand_phi;
-                    if (st.cost <= inst.b_lim) {
-                        double true_obj = cand_phi;
-                        if (!has_best_feas || true_obj > best_feas_obj) {
-                            has_best_feas = true;
-                            best_feas_p = st.p;
-                            best_feas_obj = true_obj;
-                            best_feas_g_m = st.g_m;
-                        }
-                    }
+                    record_accept(cand_phi);
                 }
             }
         }
@@ -1361,9 +1427,15 @@ int main() {
             }
             ++hc_iters;
             int roll = static_cast<int>(rng.next_u32() % 100);
-            if (roll < PCT_BLK) {
+            if (roll < PCT_BLK || roll >= PCT_BLK + PCT_SWP) {
                 int a = 0, b = 0, c = 0;
-                sample_block_move(n, rng, a, b, c);
+                if (roll < PCT_BLK) {
+                    sample_block_move(n, rng, a, b, c);
+                } else if (roll < PCT_BLK + PCT_SWP + PCT_CAND) {
+                    if (!sample_cand_move(st, rng, a, b, c)) continue;
+                } else {
+                    if (!sample_chain_move(st, rng, cur_kappa, a, b, c)) continue;
+                }
                 if (!st.can_swap_blocks_window(a, b, c)) continue;
                 i64 dCost = st.delta_cost_swap_blocks(a, b, c);
                 if (st.cost + dCost > inst.b_lim || !st.can_swap_blocks_dag(a, b, c)) continue;
@@ -1374,7 +1446,7 @@ int main() {
                     st.apply_swap_blocks(a, b, c, dCost, dG, dE);
                     polish_obj = cand;
                 }
-            } else if (roll < PCT_BLK + PCT_SWP) {
+            } else {
                 int i = 0, j = 0;
                 sample_swap_two_move(n, rng, i, j);
                 i64 dCost = st.delta_cost_swap_two(i, j);
@@ -1384,19 +1456,6 @@ int main() {
                 double cand = eval_true_obj(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b);
                 if (cand > polish_obj + 1e-14) {
                     st.apply_swap_two(i, j, dCost, dG, dE);
-                    polish_obj = cand;
-                }
-            } else {
-                int a = 0, b = 0, c = 0;
-                if (!sample_cand_move(st, rng, a, b, c)) continue;
-                if (!st.can_swap_blocks_window(a, b, c)) continue;
-                i64 dCost = st.delta_cost_swap_blocks(a, b, c);
-                if (st.cost + dCost > inst.b_lim || !st.can_swap_blocks_dag(a, b, c)) continue;
-                i64 dG = 0, dE = 0;
-                st.delta_ge_swap_blocks(a, b, c, dG, dE);
-                double cand = eval_true_obj(inst, st.cost + dCost, st.g_m + dG, st.e_m + dE, inv_b);
-                if (cand > polish_obj + 1e-14) {
-                    st.apply_swap_blocks(a, b, c, dCost, dG, dE);
                     polish_obj = cand;
                 }
             }
