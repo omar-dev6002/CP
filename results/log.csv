@@ -2388,3 +2388,13 @@ timestamp,tag,instance,family,valid,points
 2026-12-18T18:02:39Z,p15_final_train,wide-intervals_n500_s0.in,wide-intervals,VALID,48.609376
 2026-12-18T18:02:39Z,p15_final_train,wide-intervals_n500_s1.in,wide-intervals,VALID,48.795659
 2026-12-18T18:02:39Z,p15_final_train,wide-intervals_n500_s2.in,wide-intervals,VALID,51.894839
+2026-12-20T09:12:45Z,p16a_v5_cand,val500_ts0.5,all500,VALID,37.650320
+2026-12-20T09:12:45Z,p16a_v5_base,val500_ts0.5,all500,VALID,37.659694
+2026-12-20T09:12:45Z,p16a_v5_cand,val500_ts1.0,all500,VALID,37.814537
+2026-12-20T09:12:45Z,p16a_v5_base,val500_ts1.0,all500,VALID,37.834114
+2026-12-20T09:20:47Z,p16a_t5_cand,train500_ts0.5,all500,VALID,37.632269
+2026-12-20T09:20:47Z,p16a_t5_base,train500_ts0.5,all500,VALID,37.668953
+2026-12-20T09:20:47Z,p16a_t5_cand,train500_ts1.0,all500,VALID,37.815608
+2026-12-20T09:20:47Z,p16a_t5_base,train500_ts1.0,all500,VALID,37.839078
+2026-12-20T09:27:20Z,p16a_feasamp_tightb93,ts1.0,tightB_pooled,VALID,27.609115
+2026-12-20T09:27:20Z,p16a_feasamp_tightb93,ts0.5,tightB_pooled,VALID,27.452425
