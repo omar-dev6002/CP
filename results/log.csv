@@ -2406,3 +2406,11 @@ timestamp,tag,instance,family,valid,points
 2026-12-20T12:26:48Z,p17_full_v5_base,val500_ts0.5,all500,VALID,37.536966
 2026-12-20T12:26:48Z,p17_full_v5_combo,val500_ts1.0,all500,VALID,37.745922
 2026-12-20T12:26:48Z,p17_full_v5_base,val500_ts1.0,all500,VALID,37.759538
+2026-12-20T12:39:10Z,p17_full_t5_gaus25,train500_ts0.5,all500,VALID,37.545858
+2026-12-20T12:39:10Z,p17_full_t5_base,train500_ts0.5,all500,VALID,37.506260
+2026-12-20T12:39:10Z,p17_full_t5_gaus25,train500_ts1.0,all500,VALID,37.681612
+2026-12-20T12:39:10Z,p17_full_t5_base,train500_ts1.0,all500,VALID,37.721493
+2026-12-20T12:39:10Z,p17_full_t5_combo,train500_ts0.5,all500,VALID,37.534318
+2026-12-20T12:39:10Z,p17_full_t5_base,train500_ts0.5,all500,VALID,37.506260
+2026-12-20T12:39:10Z,p17_full_t5_combo,train500_ts1.0,all500,VALID,37.692409
+2026-12-20T12:39:10Z,p17_full_t5_base,train500_ts1.0,all500,VALID,37.721493
