@@ -8,10 +8,10 @@ The algorithm repeats this, until n is one.
 using namespace std;
 
 int main() {
-    int  n;
+    long long  n;
     cin >> n;
 
-    int  i = n;
+    long long   i = n;
     cout << i; 
 
     while (i != 1) {
